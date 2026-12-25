@@ -150,7 +150,7 @@ func runCommand(registry *sessionRegistry, args []string, stdin io.Reader, stdou
 		command = normalizeStdinCommand(data)
 	}
 
-	status, err := executeSession(session, command, *timeout, output.emit)
+	status, err := executeSession(session, command, *timeout, output)
 	if err != nil {
 		return writeRunExecutionError(output, err)
 	}

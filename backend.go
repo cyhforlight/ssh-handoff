@@ -14,11 +14,19 @@ const childIOWaitDelay = 100 * time.Millisecond
 
 const timeoutWarning = "Command timed out locally. Do not retry yet. Actively inspect the remote host for the process or process tree started by this command. If confidently identified, terminate it and verify that it has exited so the SSH session slot can be released. If no new channel can be opened, ask the user to clean it up from the original shell or reconnect. Do not terminate unrelated or ambiguous processes."
 
+// A run uses a single pair of exec writers or one shared Shell writer.
+// Check failure after the client and all its output copies have stopped.
+type commandOutput interface {
+	execWriters() (stdout, stderr io.Writer)
+	shellWriter() io.Writer
+	failure() error
+}
+
 func executeSession(
 	session *session,
 	remoteCommand string,
 	timeout time.Duration,
-	emit outputSink,
+	output commandOutput,
 ) (runStatus, error) {
 	if strings.TrimSpace(remoteCommand) == "" {
 		return runStatus{}, errors.New("command must not be empty")
@@ -34,23 +42,19 @@ func executeSession(
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
 
-	streams := serializedOutput{sink: emit}
 	var err error
 	if session.Mode == modeShellPTY {
 		cmd := newShellCommand(ctx, session)
-		cmd.Stdout = streams.writer(streamOutput)
+		cmd.Stdout = writerOnly{output.shellWriter()}
 		cmd.Stderr = cmd.Stdout
 		err = runShellPTY(cmd, remoteCommand)
 	} else {
-		err = runExec(ctx, session, remoteCommand, execIO{
-			stdout: streams.writer(streamStdout),
-			stderr: streams.writer(streamStderr),
-		})
+		stdout, stderr := output.execWriters()
+		err = runExec(ctx, session, remoteCommand, execIO{stdout: stdout, stderr: stderr})
 	}
 
-	// Both paths wait for all output copies before inspecting the first error.
-	if streams.err != nil {
-		return runStatus{}, streams.err
+	if outputErr := output.failure(); outputErr != nil {
+		return runStatus{}, outputErr
 	}
 	if errors.Is(ctx.Err(), context.DeadlineExceeded) {
 		status.TimedOut = true

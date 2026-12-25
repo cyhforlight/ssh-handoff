@@ -103,6 +103,10 @@ func TestSSHSessionCommandsStayForegroundInteractive(t *testing.T) {
 	}
 }
 
+type errorWriter struct{ err error }
+
+func (w errorWriter) Write([]byte) (int, error) { return 0, w.err }
+
 func TestExecuteSession(t *testing.T) {
 	installFakeSSH(t)
 	outputErr := errors.New("output failed")
@@ -112,8 +116,8 @@ func TestExecuteSession(t *testing.T) {
 		host        string
 		command     string
 		timeout     time.Duration
-		emitErr     error
-		wantOutput  map[outputStream]string
+		writeErr    error
+		wantOutput  map[string]string
 		wantExit    int
 		wantTimeout bool
 		wantWarning string
@@ -124,7 +128,7 @@ func TestExecuteSession(t *testing.T) {
 			mode:       modeExec,
 			command:    "exec-result",
 			timeout:    time.Second,
-			wantOutput: map[outputStream]string{streamStdout: "server\n", streamStderr: "warning\n"},
+			wantOutput: map[string]string{"stdout": "server\n", "stderr": "warning\n"},
 			wantExit:   7,
 		},
 		{
@@ -132,7 +136,7 @@ func TestExecuteSession(t *testing.T) {
 			mode:       modeShellPTY,
 			command:    "echo hello",
 			timeout:    time.Second,
-			wantOutput: map[outputStream]string{streamOutput: "hello\n"},
+			wantOutput: map[string]string{"output": "hello\n"},
 			wantExit:   0,
 		},
 		{
@@ -141,7 +145,7 @@ func TestExecuteSession(t *testing.T) {
 			host:       "startup-failure",
 			command:    "ignored",
 			timeout:    time.Second,
-			wantOutput: map[outputStream]string{streamOutput: "startup failed\n"},
+			wantOutput: map[string]string{"output": "startup failed\n"},
 			wantExit:   255,
 		},
 		{
@@ -153,7 +157,7 @@ func TestExecuteSession(t *testing.T) {
 			wantTimeout: true,
 			wantWarning: timeoutWarning,
 		},
-		{name: "output error wins over timeout", mode: modeExec, command: "output-timeout", timeout: 20 * time.Millisecond, emitErr: outputErr, wantErr: outputErr},
+		{name: "output error wins over timeout", mode: modeExec, command: "output-timeout", timeout: 20 * time.Millisecond, writeErr: outputErr, wantErr: outputErr},
 	}
 
 	for _, test := range tests {
@@ -163,14 +167,12 @@ func TestExecuteSession(t *testing.T) {
 				sessionSpec: testSessionSpec(cmp.Or(test.host, "example.com"), test.mode),
 				Platform:    platformSessionState{ControlPath: filepath.Join(t.TempDir(), "control")},
 			}
-			output := make(map[outputStream]string)
-			status, err := executeSession(session, test.command, test.timeout, func(stream outputStream, data []byte) error {
-				if test.emitErr != nil {
-					return test.emitErr
-				}
-				output[stream] += string(data)
-				return nil
-			})
+			var wire bytes.Buffer
+			var writer io.Writer = &wire
+			if test.writeErr != nil {
+				writer = errorWriter{test.writeErr}
+			}
+			status, err := executeSession(session, test.command, test.timeout, newRunOutput(writer, true))
 			if !errors.Is(err, test.wantErr) {
 				t.Fatalf("executeSession() error = %v, want %v", err, test.wantErr)
 			}
@@ -185,6 +187,18 @@ func TestExecuteSession(t *testing.T) {
 				exitCode != test.wantExit || status.TimedOut != test.wantTimeout ||
 				status.Warning != test.wantWarning {
 				t.Fatalf("executeSession() status = %#v", status)
+			}
+			output := make(map[string]string)
+			for wire.Len() > 0 {
+				line, err := wire.ReadBytes('\n')
+				if err != nil {
+					t.Fatal(err)
+				}
+				var event outputEvent
+				if err := json.Unmarshal(line, &event); err != nil {
+					t.Fatal(err)
+				}
+				output[event.Type] += event.Data
 			}
 			if !maps.Equal(output, test.wantOutput) {
 				t.Fatalf("executeSession() output = %#v, want %#v", output, test.wantOutput)
@@ -276,7 +290,7 @@ func TestShellPTYTimeoutWithInheritedInput(t *testing.T) {
 	session := &session{sessionSpec: testSessionSpec("blocked-input", modeShellPTY)}
 	script := strings.Repeat("#\n", 1<<20)
 	started := time.Now()
-	status, err := executeSession(session, script, 100*time.Millisecond, func(outputStream, []byte) error { return nil })
+	status, err := executeSession(session, script, 100*time.Millisecond, newRunOutput(io.Discard, false))
 	if err != nil || !status.TimedOut {
 		t.Fatalf("expected timeout, got %+v, %v", status, err)
 	}
