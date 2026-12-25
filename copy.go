@@ -65,7 +65,7 @@ func uploadFile(session *session, localPath, remotePath string, stderr io.Writer
 		if err != nil {
 			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 			defer cancel()
-			_ = runTransfer(ctx, session, "rm -f -- "+temporary, nil, io.Discard, io.Discard)
+			_ = runExec(ctx, session, "rm -f -- "+temporary, execIO{})
 		}
 	}()
 
@@ -73,7 +73,7 @@ func uploadFile(session *session, localPath, remotePath string, stderr io.Writer
 	input := io.MultiReader(strings.NewReader(tag+"\n"), source)
 	command := `IFS= read -r tag && [ "$tag" = ` + tag + " ] && " +
 		"[ ! -d " + destination + " ] && cat > " + temporary
-	if err := runTransfer(context.Background(), session, command, input, io.Discard, stderr); err != nil {
+	if err := runExec(context.Background(), session, command, execIO{stdin: input, stderr: stderr}); err != nil {
 		return fmt.Errorf("stage upload: %w", err)
 	}
 
@@ -82,7 +82,7 @@ func uploadFile(session *session, localPath, remotePath string, stderr io.Writer
 	command = "[ ! -d " + destination + " ] && mv -f -- " + temporary + " " + destination +
 		` && printf '\n%s\n' ` + tag
 	var receipt bytes.Buffer
-	if err := runTransfer(context.Background(), session, command, nil, &receipt, stderr); err != nil {
+	if err := runExec(context.Background(), session, command, execIO{stdout: &receipt, stderr: stderr}); err != nil {
 		return fmt.Errorf("upload commit unconfirmed (%w). Check destination before retrying", err)
 	}
 	// A forced command may return success without running mv.
@@ -107,7 +107,7 @@ func downloadFile(session *session, remotePath, localPath string, stderr io.Writ
 	tag := rand.Text()[:transferTagSize]
 	command := "[ -f " + source + " ] && printf " + tag + " && cat < " + source + " && printf " + tag
 	output := &downloadWriter{header: tag, file: temporary}
-	err = runTransfer(context.Background(), session, command, nil, output, stderr)
+	err = runExec(context.Background(), session, command, execIO{stdout: output, stderr: stderr})
 	// Closing stdout after a local write failure can also make cat fail.
 	if output.err != nil {
 		return output.err
@@ -161,26 +161,6 @@ func (output *downloadWriter) finish(tag string) error {
 		return errors.New("missing download trailer or unexpected trailing output")
 	}
 	return output.file.Truncate(size)
-}
-
-type readerOnly struct{ io.Reader }
-type writerOnly struct{ io.Writer }
-
-func runTransfer(ctx context.Context, session *session, command string, stdin io.Reader, stdout, stderr io.Writer) error {
-	cmd, cleanup, err := newSessionCommand(ctx, session, command)
-	if err != nil {
-		return err
-	}
-	if cleanup != nil {
-		defer cleanup()
-	}
-	// Keep file I/O in Go: passing *os.File directly lets the SSH client hide
-	// read/write failures behind the remote command's successful exit status.
-	if stdin != nil {
-		cmd.Stdin = readerOnly{stdin}
-	}
-	cmd.Stdout, cmd.Stderr = writerOnly{stdout}, writerOnly{stderr}
-	return cmd.Run()
 }
 
 func quotePOSIXShell(value string) string {

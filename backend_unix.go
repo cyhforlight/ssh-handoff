@@ -48,16 +48,12 @@ func sshCommandContext(ctx context.Context, arguments ...string) *exec.Cmd {
 	return cmd
 }
 
-func newSessionCommand(
-	ctx context.Context,
-	session *session,
-	remoteCommand string,
-) (*exec.Cmd, func(), error) {
-	arguments := sshDownstreamArgs(session)
-	if session.Mode == modeExec {
-		arguments = append(arguments, remoteCommand)
-	}
-	return sshCommandContext(ctx, arguments...), nil, nil
+func runExec(ctx context.Context, session *session, command string, streams execIO) error {
+	return streams.run(sshCommandContext(ctx, sshExecArgs(session, command)...))
+}
+
+func newShellCommand(ctx context.Context, session *session) *exec.Cmd {
+	return sshCommandContext(ctx, sshShellArgs(session)...)
 }
 
 func sshSessionArgs(session *session) []string {
@@ -74,7 +70,7 @@ func sshMasterArgs(session *session) []string {
 	return append(arguments, sshTargetArgs(session.Connection)...)
 }
 
-func sshDownstreamArgs(session *session) []string {
+func sshDownstreamArgs(session *session, options ...string) []string {
 	arguments := append(sshSessionArgs(session),
 		"-o", "ControlMaster=no",
 		"-o", "BatchMode=yes",
@@ -87,13 +83,17 @@ func sshDownstreamArgs(session *session) []string {
 		"-o", "ProxyCommand=false",
 		"-o", "RemoteCommand=none",
 	)
-	if session.Mode == modeShellPTY {
-		// A script line such as ~. must reach the remote shell verbatim.
-		arguments = append(arguments, "-tt", "-o", "EscapeChar=none")
-	} else {
-		arguments = append(arguments, "-T")
-	}
+	arguments = append(arguments, options...)
 	return append(arguments, sshTargetArgs(session.Connection)...)
+}
+
+func sshExecArgs(session *session, command string) []string {
+	return append(sshDownstreamArgs(session, "-T"), command)
+}
+
+func sshShellArgs(session *session) []string {
+	// A script line such as ~. must reach the remote shell verbatim.
+	return sshDownstreamArgs(session, "-tt", "-o", "EscapeChar=none")
 }
 
 func sshControlArgs(session *session, operation string) []string {

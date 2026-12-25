@@ -62,7 +62,7 @@ func TestCopyCommand(t *testing.T) {
 	assertFileContents(t, localTarget, nil)
 }
 
-func TestRunTransferReportsLocalIOFailures(t *testing.T) {
+func TestRunExecReportsLocalIOFailures(t *testing.T) {
 	installFakeSSH(t)
 	session := &session{sessionSpec: testSessionSpec("example.com", modeExec)}
 	for _, operation := range []string{"read", "write"} {
@@ -89,10 +89,10 @@ func TestRunTransferReportsLocalIOFailures(t *testing.T) {
 			}
 			// Like SSH, the child reports command success despite its file I/O
 			// failure. The original *os.File error must remain visible in Go.
-			err = runTransfer(context.Background(), session, "cat; exit 0", input, output, io.Discard)
+			err = runExec(context.Background(), session, "cat; exit 0", execIO{stdin: input, stdout: output})
 			var pathError *os.PathError
 			if !errors.As(err, &pathError) || pathError.Op != operation || pathError.Path != path {
-				t.Fatalf("runTransfer() = %v, want local %s error for %s", err, operation, path)
+				t.Fatalf("runExec() = %v, want local %s error for %s", err, operation, path)
 			}
 		})
 	}

@@ -239,7 +239,7 @@ func plinkMasterArgs(session *session) []string {
 	return append(arguments, plinkTargetArgs(session.Connection, true)...)
 }
 
-func plinkDownstreamArgs(session *session, commandFile string) []string {
+func plinkDownstreamArgs(session *session, options ...string) []string {
 	arguments := []string{
 		"-load", plinkProfileName(session.ID, plinkProfileDownstream),
 		"-ssh",
@@ -251,14 +251,7 @@ func plinkDownstreamArgs(session *session, commandFile string) []string {
 		"-no-sanitise-stdout",
 		"-no-sanitise-stderr",
 	}
-	if session.Mode == modeShellPTY {
-		arguments = append(arguments, "-t")
-	} else {
-		arguments = append(arguments, "-T")
-		if commandFile != "" {
-			arguments = append(arguments, "-m", commandFile)
-		}
-	}
+	arguments = append(arguments, options...)
 	// A sharing downstream does not authenticate. In particular, do not pass
 	// the master's private key: if the upstream disappears between the
 	// shareexists check and process startup, Plink otherwise falls back to a
@@ -302,25 +295,20 @@ func plinkCommandContext(ctx context.Context, path string, arguments ...string) 
 	return cmd
 }
 
-func newSessionCommand(
-	ctx context.Context,
-	session *session,
-	remoteCommand string,
-) (*exec.Cmd, func(), error) {
-	commandFile := ""
-	if session.Mode == modeExec {
-		var err error
-		commandFile, err = writePlinkCommandFile(runtimeDirectory(), remoteCommand)
-		if err != nil {
-			return nil, nil, fmt.Errorf("create Plink command file: %w", err)
-		}
+func runExec(ctx context.Context, session *session, command string, streams execIO) error {
+	path, err := writePlinkCommandFile(runtimeDirectory(), command)
+	if err != nil {
+		return fmt.Errorf("create Plink command file: %w", err)
 	}
-	arguments := plinkDownstreamArgs(session, commandFile)
-	cmd := plinkCommandContext(ctx, session.Platform.PlinkPath, arguments...)
-	if commandFile == "" {
-		return cmd, nil, nil
-	}
-	return cmd, func() { _ = os.Remove(commandFile) }, nil
+	defer func() { _ = os.Remove(path) }()
+
+	args := plinkDownstreamArgs(session, "-T", "-m", path)
+	return streams.run(plinkCommandContext(ctx, session.Platform.PlinkPath, args...))
+}
+
+func newShellCommand(ctx context.Context, session *session) *exec.Cmd {
+	args := plinkDownstreamArgs(session, "-t")
+	return plinkCommandContext(ctx, session.Platform.PlinkPath, args...)
 }
 
 func plinkShareExists(

@@ -23,13 +23,14 @@ func TestSSHDownstreamOverridesLoginConfig(t *testing.T) {
 	if err != nil {
 		t.Skip("OpenSSH client is not installed")
 	}
+	session := &session{sessionSpec: sessionSpec{Connection: connectionSpec{Profile: "fixture"}}}
 	for _, test := range []struct {
-		mode       executionMode
-		configured string
-		want       string
+		mode             executionMode
+		args             []string
+		configured, want string
 	}{
-		{modeExec, "force", "false"},
-		{modeShellPTY, "no", "force"},
+		{modeExec, sshExecArgs(session, "printf test"), "force", "false"},
+		{modeShellPTY, sshShellArgs(session), "no", "force"},
 	} {
 		t.Run(string(test.mode), func(t *testing.T) {
 			config := filepath.Join(t.TempDir(), "ssh_config")
@@ -38,11 +39,7 @@ func TestSSHDownstreamOverridesLoginConfig(t *testing.T) {
 			if err := os.WriteFile(config, []byte(configuration), 0o600); err != nil {
 				t.Fatal(err)
 			}
-			session := &session{sessionSpec: sessionSpec{Connection: connectionSpec{Profile: "fixture"}, Mode: test.mode}}
-			args := append([]string{"-G", "-F", config}, sshDownstreamArgs(session)...)
-			if test.mode == modeExec {
-				args = append(args, "printf test")
-			}
+			args := append([]string{"-G", "-F", config}, test.args...)
 			output, err := exec.Command(ssh, args...).CombinedOutput()
 			if err != nil {
 				t.Fatalf("ssh -G: %v\n%s", err, output)
@@ -87,7 +84,8 @@ func TestSSHSessionCommandsStayForegroundInteractive(t *testing.T) {
 		args []string
 	}{
 		{"master", sshMasterArgs(session)},
-		{"downstream", append(sshDownstreamArgs(session), "printf test")},
+		{"exec", sshExecArgs(session, "printf test")},
+		{"shell", sshShellArgs(session)},
 		{"control", sshControlArgs(session, "check")},
 	} {
 		t.Run(test.name, func(t *testing.T) {

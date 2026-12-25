@@ -34,23 +34,18 @@ func executeSession(
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
 
-	cmd, cleanup, err := newSessionCommand(ctx, session, remoteCommand)
-	if err != nil {
-		return runStatus{}, err
-	}
-	if cleanup != nil {
-		defer cleanup()
-	}
-
 	streams := serializedOutput{sink: emit}
+	var err error
 	if session.Mode == modeShellPTY {
-		writer := streams.writer(streamOutput)
-		cmd.Stdout, cmd.Stderr = writer, writer
+		cmd := newShellCommand(ctx, session)
+		cmd.Stdout = streams.writer(streamOutput)
+		cmd.Stderr = cmd.Stdout
 		err = runShellPTY(cmd, remoteCommand)
 	} else {
-		cmd.Stdout = streams.writer(streamStdout)
-		cmd.Stderr = streams.writer(streamStderr)
-		err = cmd.Run()
+		err = runExec(ctx, session, remoteCommand, execIO{
+			stdout: streams.writer(streamStdout),
+			stderr: streams.writer(streamStderr),
+		})
 	}
 
 	// Both paths wait for all output copies before inspecting the first error.
@@ -72,6 +67,29 @@ func executeSession(
 	}
 	status.ExitCode = &exitCode
 	return status, nil
+}
+
+type execIO struct {
+	stdin          io.Reader
+	stdout, stderr io.Writer
+}
+
+type readerOnly struct{ io.Reader }
+type writerOnly struct{ io.Writer }
+
+func (streams execIO) run(cmd *exec.Cmd) error {
+	// Keep I/O errors visible in Go even for *os.File, which os/exec
+	// would otherwise pass directly to the SSH client.
+	if streams.stdin != nil {
+		cmd.Stdin = readerOnly{streams.stdin}
+	}
+	if streams.stdout != nil {
+		cmd.Stdout = writerOnly{streams.stdout}
+	}
+	if streams.stderr != nil {
+		cmd.Stderr = writerOnly{streams.stderr}
+	}
+	return cmd.Run()
 }
 
 func runShellPTY(cmd *exec.Cmd, command string) error {

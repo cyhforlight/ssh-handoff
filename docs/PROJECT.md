@@ -89,7 +89,9 @@ close  按 ID 关闭指定 session
 
 Go 代码负责本地 session 生命周期、原始终端托管、定时保活和 Agent 调用。每个 `open` 进程持有自己的 SSH 客户端进程和终端，不设全局后台服务或持久化运行态。在 Unix 侧，本地终端为 Unix PTY，连接复用由 OpenSSH 的 ControlMaster/ControlPath 提供；在原生 Windows 侧，本地终端为 ConPTY，连接复用由 Plink connection sharing 提供。
 
-共享的 CLI、session registry、托管切换和输出语义不依赖具体平台，SSH 客户端与终端托管位于明确的平台 seam。每次 `run` 的命令校验、超时、输出绑定和终态归类属于共享执行流程；平台 adapter 只检查已有 transport 并准备一次 OpenSSH 或 Plink 客户端进程。Windows adapter 不是用 Plink 模拟 OpenSSH ControlMaster：它使用两个临时 PuTTY profile，把原始连接限制为 sharing upstream、把每次 `run` 限制为 sharing downstream，并在下游禁用独立认证。这样可以保持 session 的所有权和关闭语义，避免共享连接消失后悄悄建立第二条已认证 transport。
+共享执行流程负责命令校验、超时、通道选择和结果归类。普通命令和文件传输共用同一条 exec 执行路径。平台代码把命令交给 OpenSSH 或 Plink，并管理客户端所需的临时资源。对于 shell-pty，平台只准备带 PTY 的 Shell 请求，工作命令和 `exit` 由共享流程写入 stdin。
+
+Windows 使用两个临时 PuTTY profile，把原始连接限制为 sharing upstream，把工作通道限制为 sharing downstream，并在下游禁用独立认证。这样可以保持 session 的所有权和关闭语义，避免共享连接消失后悄悄建立第二条已认证 transport。
 
 Windows 上 Plink sharing identity 由用户、逻辑 host 与端口决定，因此同一系统用户不能同时由 ssh-handoff 持有两个完全相同的 Plink target；工具会在 `open` 时明确拒绝这种冲突。共享管道发布前，工具在登记会话时检查同一目标是否已有启动中的连接。管道发布后由 Plink 判断冲突。Windows session 使用用户 cache 下的 runtime 目录，临时 PuTTY profile 会在 session 清理时删除。
 
