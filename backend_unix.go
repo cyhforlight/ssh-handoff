@@ -12,12 +12,12 @@ import (
 	"time"
 )
 
-func platformOpenHelp() string {
-	return `
-当前平台使用系统 OpenSSH。--profile 读取 ~/.ssh/config；直接连接使用
---host、--user、--port 和 --identity。
+const openUsage = directOpenUsage + "\n  ssh-handoff open --profile NAME [--mode exec|shell-pty] [--note NOTE]"
+
+const platformOpenHelp = `  --profile NAME    使用 ~/.ssh/config 中的 OpenSSH 主机别名
+
+--profile 不能与 --host、--user、--port 或 --identity 同时使用。
 `
-}
 
 func validatePlatformConnection(connectionSpec) error {
 	return nil

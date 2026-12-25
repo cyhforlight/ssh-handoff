@@ -18,13 +18,12 @@ import (
 	winregistry "golang.org/x/sys/windows/registry"
 )
 
-func platformOpenHelp() string {
-	return `
-Windows 使用 Plink 与 ConPTY，支持 --host、--user、--port 和
---identity 直接连接，不支持 OpenSSH profile。Plink 路径可通过
-SSH_HANDOFF_PLINK 指定。
+const openUsage = directOpenUsage
+
+const platformOpenHelp = `
+Windows 使用 Plink 直接连接，不支持 --profile。
+可通过 SSH_HANDOFF_PLINK 指定 plink.exe 的完整路径。
 `
-}
 
 func validatePlatformConnection(connection connectionSpec) error {
 	if connection.Profile != "" {

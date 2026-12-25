@@ -14,11 +14,11 @@ import (
 const defaultTimeout = time.Minute
 
 const (
-	openUsage  = "ssh-handoff open --host HOST --user USER [--port PORT] [--identity FILE] [--mode exec|shell-pty] [--note NOTE]\n  ssh-handoff open --profile NAME [--mode exec|shell-pty] [--note NOTE]"
-	runUsage   = "ssh-handoff run [--stream] [--timeout DURATION] <session-id> <command|->"
-	copyUsage  = "ssh-handoff copy upload <session-id> <local-path> <remote-path>\n  ssh-handoff copy download <session-id> <remote-path> <local-path>"
-	listUsage  = "ssh-handoff list"
-	closeUsage = "ssh-handoff close <session-id>"
+	directOpenUsage = "ssh-handoff open --host HOST --user USER [--port PORT] [--identity FILE]\n                   [--mode exec|shell-pty] [--note NOTE]"
+	runUsage        = "ssh-handoff run [--stream] [--timeout DURATION] <session-id> <command|->"
+	copyUsage       = "ssh-handoff copy upload <session-id> <local-path> <remote-path>\n  ssh-handoff copy download <session-id> <remote-path> <local-path>"
+	listUsage       = "ssh-handoff list"
+	closeUsage      = "ssh-handoff close <session-id>"
 )
 
 func main() {
@@ -74,7 +74,7 @@ func openCommand(registry *sessionRegistry, args []string, stdin *os.File, stdou
 	if session.Note != "" {
 		writeTextf(stderr, "[ssh-handoff] note: %s\n", session.Note)
 	}
-	writeText(stderr, "[ssh-handoff] 登录并进入空闲 Shell 后，按 Ctrl-] 切换托管。\n")
+	writeText(stderr, "[ssh-handoff] 登录后即可用 run。需要保活时，在空闲的 Shell 提示符下按 Ctrl-]。\n")
 
 	return serveOpenSession(registry, session, stdin, stdout, stderr)
 }
@@ -234,72 +234,81 @@ func writeHelp(command string, stdout, stderr io.Writer) int {
 func helpText(command string) (string, bool) {
 	switch command {
 	case "":
-		return `ssh-handoff 复用由用户完成认证的 SSH 连接，供 Agent 执行命令。
+		return `ssh-handoff 让你和本机的 AI Agent 共用一条 SSH 连接。
 
-用法:
+用法
   ` + openUsage + `
   ` + runUsage + `
   ` + copyUsage + `
   ` + listUsage + `
   ` + closeUsage + `
 
-命令:
-  open   建立连接并保持原始 Shell
-  run    通过指定 session 执行一条命令
-  copy   通过 exec session 上传或下载单个文件
-  list   列出仍然存活的 session
-  close  关闭指定 session
+命令
+  open   登录服务器并保持会话开启
+  run    在新通道中执行非交互命令
+  copy   通过 exec 会话上传或下载单个文件
+  list   查看本机的会话和备注
+  close  结束会话并关闭 SSH 连接
 
-源码: https://github.com/cyhforlight/ssh-handoff
-使用 "ssh-handoff <command> --help" 查看子命令帮助。
+会话 ID 不区分大小写。使用 ssh-handoff <command> --help 查看命令帮助。
+源码 https://github.com/cyhforlight/ssh-handoff
 `, true
 	case "open":
-		return `建立 SSH 连接，由用户完成认证并保持原始 Shell。
+		return `在当前终端登录服务器。登录后保持窗口开启，把会话 ID 告诉 Agent。
 
-用法:
+用法
   ` + openUsage + `
 
-选项:
-  --host HOST       直接连接的主机
-  --user USER       直接连接的用户
+选项
+  --host HOST       主机名、IPv4 或 IPv6 地址
+  --user USER       远端用户名
   --port PORT       SSH 端口（默认 22）
-  --identity FILE   本地私钥文件
-  --profile NAME    OpenSSH profile（仅 Unix）
-  --note NOTE       添加用于辨认 session 的备注
-  --mode MODE       执行模式：exec（默认）或 shell-pty
-
-进入空闲 Shell 后按 Ctrl-] 切换托管；再次按下恢复交互。
-` + platformOpenHelp(), true
+  --identity FILE   私钥文件路径
+  --mode MODE       默认 exec。远端只接受 Shell 请求时可用 shell-pty
+  --note NOTE       在 list 中显示的备注
+` + platformOpenHelp + `
+登录后即可使用 run。shell-pty 要求新通道能直接进入目标 Shell。
+需要保活时，在空闲的 Shell 提示符下按 Ctrl-] 进入托管。
+托管期间会屏蔽普通键盘输入。再次按 Ctrl-] 恢复交互。
+`, true
 	case "run":
-		return `通过已有 session 的新 channel 同步执行一条命令。
+		return `在独立通道中执行一条非交互命令，默认返回 JSON 结果。
 
-用法:
+用法
   ` + runUsage + `
 
-选项:
-  --stream             以 NDJSON 实时输出
-  --timeout DURATION   命令超时时间（默认 1m）
+选项
+  --stream             以 NDJSON 逐条输出事件，最后一条为 result 或 error
+  --timeout DURATION   本地等待时限（默认 1m，可写 30s、2m 等）
 
-session ID 输入不区分大小写。执行模式由 open 时的 --mode 决定。
-命令参数为 - 时，从本地标准输入读取完整命令文本。
+用 - 代替命令，从标准输入读取完整脚本。
+需要特定目录或环境变量时，请在命令中指定。
+执行模式由 open 选定。shell-pty 的退出码只反映临时 Shell 的退出状态。
+超时后远端进程可能仍在运行，请先检查远端状态再决定是否重试。
 `, true
 	case "copy":
-		return copyUsage + "\n", true
-	case "list":
-		return `列出仍然存活的 session。
+		return `通过 exec 会话传输单个普通文件。源路径在前，目标路径在后。
 
-用法:
+用法
+  ` + copyUsage + `
+
+目标路径须包含文件名。远端路径按字面值处理，不展开 ~、变量或通配符。
+远端需要 POSIX Shell 和 cat、mv、rm。
+上传提交未确认时，远端文件可能已经替换，请先核对目标再决定是否重试。
+`, true
+	case "list":
+		return `列出本地 open 进程持有的会话，包括尚未完成登录的会话。
+
+用法
   ` + listUsage + `
 
-结果以表格输出。
+表格显示会话 ID、执行模式、连接目标和备注。
 `, true
 	case "close":
-		return `关闭指定 session 及其 SSH transport。
+		return `结束指定会话并关闭 SSH 连接。正在执行的命令和文件传输可能中断。
 
-用法:
+用法
   ` + closeUsage + `
-
-session ID 输入不区分大小写；该 session 中正在执行的 run 可能随之中断。
 `, true
 	default:
 		return "", false
