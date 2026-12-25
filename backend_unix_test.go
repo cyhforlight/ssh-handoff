@@ -3,8 +3,10 @@
 package main
 
 import (
+	"bytes"
 	"cmp"
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"maps"
@@ -206,7 +208,7 @@ case " $* " in
 *" blocked-input "*) exec 3<&0; sleep 2 <&3 >/dev/null 2>&1 & exec sleep 5 ;;
 *" timeout "*) sleep 5 ;;
 *" output-timeout "*) printf x; sleep 5 ;;
-*"ssh-handoff-copy-test"*) for command do :; done; exec sh -c "$command" ;;
+*" echo hello"*|*"ssh-handoff-copy-test"*) for command do :; done; exec sh -c "$command" ;;
 *"ssh-handoff-copy-failure"*) printf partial; printf 'copy failed\n' >&2; exit 9 ;;
 *) while IFS= read -r line; do eval "$line"; done ;;
 esac
@@ -277,5 +279,29 @@ func TestShellPTYTimeoutWithInheritedInput(t *testing.T) {
 	}
 	if elapsed := time.Since(started); elapsed >= time.Second {
 		t.Fatalf("blocked on inherited stdin for %v", elapsed)
+	}
+}
+
+func TestRunCommandResultByMode(t *testing.T) {
+	installFakeSSH(t)
+	registry := &sessionRegistry{dir: t.TempDir()}
+	for _, mode := range []executionMode{modeExec, modeShellPTY} {
+		session, err := registry.create(testSessionSpec("example.com", mode))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var buf bytes.Buffer
+		args := []string{session.ID, "-"}
+		code := runCommand(registry, args, strings.NewReader("echo hello\r\n"), &buf)
+		want := map[string]any{"session": session.ID, "mode": string(mode), "exit_code": float64(0), "timed_out": false}
+		if mode == modeExec {
+			want["stdout"], want["stderr"] = "hello\n", ""
+		} else {
+			want["output"] = "hello\n"
+		}
+		var result map[string]any
+		if err := json.Unmarshal(buf.Bytes(), &result); err != nil || code != 0 || !maps.Equal(result, want) {
+			t.Errorf("run %s: exit %d, result %q, %v", mode, code, buf.String(), err)
+		}
 	}
 }

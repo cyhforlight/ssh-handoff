@@ -51,17 +51,20 @@ type runOutput interface {
 }
 
 func newRunOutput(writer io.Writer, streaming bool) runOutput {
+	encoder := json.NewEncoder(writer)
+	encoder.SetEscapeHTML(false)
 	if streaming {
-		return newNDJSONOutput(writer)
+		return &ndjsonOutput{encoder: encoder, carry: make(map[outputStream][]byte)}
 	}
-	return &bufferedOutput{writer: writer}
+	encoder.SetIndent("", "  ")
+	return &bufferedOutput{encoder: encoder}
 }
 
 type bufferedOutput struct {
-	writer io.Writer
-	stdout bytes.Buffer
-	stderr bytes.Buffer
-	output bytes.Buffer
+	encoder *json.Encoder
+	stdout  bytes.Buffer
+	stderr  bytes.Buffer
+	output  bytes.Buffer
 }
 
 func (output *bufferedOutput) emit(stream outputStream, data []byte) error {
@@ -79,22 +82,18 @@ func (output *bufferedOutput) emit(stream outputStream, data []byte) error {
 }
 
 func (output *bufferedOutput) writeResult(status runStatus) error {
-	return writeJSON(output.writer, output.result(status))
-}
-
-func (output *bufferedOutput) writeError(code string, cause error) error {
-	response := commandError{Code: code, Message: cause.Error()}
-	return writeJSON(output.writer, errorResponse{Error: response})
-}
-
-func (output *bufferedOutput) result(status runStatus) runResult {
 	result := runResult{runStatus: status}
 	if status.Mode == modeExec {
 		result.Stdout, result.Stderr = new(output.stdout.String()), new(output.stderr.String())
 	} else {
 		result.Output = new(output.output.String())
 	}
-	return result
+	return output.encoder.Encode(result)
+}
+
+func (output *bufferedOutput) writeError(code string, cause error) error {
+	response := commandError{Code: code, Message: cause.Error()}
+	return output.encoder.Encode(errorResponse{Error: response})
 }
 
 type outputEvent struct {
@@ -117,61 +116,38 @@ type ndjsonOutput struct {
 	carry   map[outputStream][]byte
 }
 
-func newNDJSONOutput(writer io.Writer) *ndjsonOutput {
-	encoder := json.NewEncoder(writer)
-	encoder.SetEscapeHTML(false)
-	return &ndjsonOutput{
-		encoder: encoder,
-		carry:   make(map[outputStream][]byte),
-	}
-}
-
 func (output *ndjsonOutput) emit(stream outputStream, data []byte) error {
-	combined := slices.Concat(output.carry[stream], data)
-
-	complete := completeUTF8Prefix(combined)
-	output.carry[stream] = bytes.Clone(combined[complete:])
-	if complete == 0 {
+	if tail := output.carry[stream]; len(tail) != 0 {
+		data = slices.Concat(tail, data)
+	}
+	n := completeUTF8Prefix(data)
+	output.carry[stream] = bytes.Clone(data[n:])
+	if n == 0 {
 		return nil
 	}
-	return output.encoder.Encode(outputEvent{Type: stream, Data: string(combined[:complete])})
+	return output.encoder.Encode(outputEvent{Type: stream, Data: string(data[:n])})
 }
 
 func (output *ndjsonOutput) writeResult(status runStatus) error {
-	if err := output.flush(); err != nil {
-		return err
-	}
-	return output.encoder.Encode(resultEvent{
-		Type:      "result",
-		runStatus: status,
-	})
+	return output.finish(resultEvent{Type: "result", runStatus: status})
 }
 
 func (output *ndjsonOutput) writeError(code string, cause error) error {
 	response := commandError{Code: code, Message: cause.Error()}
-	if err := output.flush(); err != nil {
-		return err
-	}
-	return output.encoder.Encode(errorEvent{
-		Type:  "error",
-		Error: response,
-	})
+	return output.finish(errorEvent{Type: "error", Error: response})
 }
 
-func (output *ndjsonOutput) flush() error {
+func (output *ndjsonOutput) finish(event any) error {
 	for _, stream := range []outputStream{streamStdout, streamStderr, streamOutput} {
-		if len(output.carry[stream]) == 0 {
+		tail := output.carry[stream]
+		if len(tail) == 0 {
 			continue
 		}
-		if err := output.encoder.Encode(outputEvent{
-			Type: stream,
-			Data: string(output.carry[stream]),
-		}); err != nil {
+		if err := output.encoder.Encode(outputEvent{Type: stream, Data: string(tail)}); err != nil {
 			return err
 		}
 	}
-	clear(output.carry)
-	return nil
+	return output.encoder.Encode(event)
 }
 
 func completeUTF8Prefix(data []byte) int {
@@ -188,31 +164,14 @@ func completeUTF8Prefix(data []byte) int {
 	return start
 }
 
-func writeJSON(output io.Writer, value any) error {
-	encoder := json.NewEncoder(output)
-	encoder.SetEscapeHTML(false)
-	encoder.SetIndent("", "  ")
-	return encoder.Encode(value)
-}
-
 type serializedOutput struct {
 	mu   sync.Mutex
 	sink outputSink
 	err  error
 }
 
-func newSerializedOutput(sink outputSink) *serializedOutput {
-	return &serializedOutput{sink: sink}
-}
-
 func (output *serializedOutput) writer(stream outputStream) io.Writer {
 	return &streamWriter{output: output, stream: stream}
-}
-
-func (output *serializedOutput) failure() error {
-	output.mu.Lock()
-	defer output.mu.Unlock()
-	return output.err
 }
 
 type streamWriter struct {

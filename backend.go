@@ -42,7 +42,7 @@ func executeSession(
 		defer cleanup()
 	}
 
-	streams := newSerializedOutput(emit)
+	streams := serializedOutput{sink: emit}
 	if session.Mode == modeShellPTY {
 		writer := streams.writer(streamOutput)
 		cmd.Stdout, cmd.Stderr = writer, writer
@@ -50,12 +50,12 @@ func executeSession(
 	} else {
 		cmd.Stdout = streams.writer(streamStdout)
 		cmd.Stderr = streams.writer(streamStderr)
-		// Run waits for its output copies, so no emit call outlives it.
 		err = cmd.Run()
 	}
 
-	if outputErr := streams.failure(); outputErr != nil {
-		return runStatus{}, outputErr
+	// Both paths wait for all output copies before inspecting the first error.
+	if streams.err != nil {
+		return runStatus{}, streams.err
 	}
 	if errors.Is(ctx.Err(), context.DeadlineExceeded) {
 		status.TimedOut = true
