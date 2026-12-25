@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/rand"
 	"errors"
@@ -71,23 +72,24 @@ func uploadFile(session *session, localPath, remotePath string, stderr io.Writer
 
 	// A login script may consume stdin before running our command.
 	input := io.MultiReader(strings.NewReader(tag+"\n"), source)
-	command := `IFS= read -r tag && [ "$tag" = ` + tag + " ] && " +
-		"[ ! -d " + destination + " ] && cat > " + temporary
-	if err := runExec(context.Background(), session, command, execIO{stdin: input, stderr: stderr}); err != nil {
+	stage := fmt.Sprintf(`IFS= read -r tag && [ "$tag" = %s ] && [ ! -d %s ] && cat > %s`,
+		tag, destination, temporary)
+	if err := runExec(context.Background(), session, stage, execIO{stdin: input, stderr: stderr}); err != nil {
 		return fmt.Errorf("stage upload: %w", err)
 	}
 
 	// SSH can turn a local stdin read error into a normal remote EOF. Publish
 	// only after our local read and the staging command have both succeeded.
-	command = "[ ! -d " + destination + " ] && mv -f -- " + temporary + " " + destination +
-		` && printf '\n%s\n' ` + tag
+	commit := fmt.Sprintf(`[ ! -d %s ] && mv -f -- %s %s && printf '\n%%s\n' %s`,
+		destination, temporary, destination, tag)
 	var receipt bytes.Buffer
-	if err := runExec(context.Background(), session, command, execIO{stdout: &receipt, stderr: stderr}); err != nil {
-		return fmt.Errorf("upload commit unconfirmed (%w). Check destination before retrying", err)
-	}
+	err = runExec(context.Background(), session, commit, execIO{stdout: &receipt, stderr: stderr})
 	// A forced command may return success without running mv.
-	if !bytes.Contains(receipt.Bytes(), []byte("\n"+tag+"\n")) {
-		return errors.New("upload commit unconfirmed. Check destination before retrying")
+	if err == nil && !bytes.Contains(receipt.Bytes(), []byte("\n"+tag+"\n")) {
+		err = errors.New("missing receipt")
+	}
+	if err != nil {
+		return fmt.Errorf("upload commit unconfirmed (%w). Check destination before retrying", err)
 	}
 	return nil
 }
@@ -105,17 +107,15 @@ func downloadFile(session *session, remotePath, localPath string, stderr io.Writ
 
 	source := quotePOSIXShell(remotePath)
 	tag := rand.Text()[:transferTagSize]
-	command := "[ -f " + source + " ] && printf " + tag + " && cat < " + source + " && printf " + tag
-	output := &downloadWriter{header: tag, file: temporary}
-	err = runExec(context.Background(), session, command, execIO{stdout: output, stderr: stderr})
+	command := fmt.Sprintf(`[ -f %s ] && printf %s && cat < %s && printf %s`,
+		source, tag, source, tag)
+	output := &downloadWriter{tag: tag, file: temporary}
+	execErr := runExec(context.Background(), session, command, execIO{stdout: output, stderr: stderr})
 	// Closing stdout after a local write failure can also make cat fail.
-	if output.err != nil {
-		return output.err
-	}
-	if err != nil {
+	if err := cmp.Or(output.err, execErr); err != nil {
 		return err
 	}
-	if err := output.finish(tag); err != nil {
+	if err := output.finish(); err != nil {
 		return err
 	}
 	if err := temporary.Close(); err != nil {
@@ -124,43 +124,41 @@ func downloadFile(session *session, remotePath, localPath string, stderr io.Writ
 	return os.Rename(temporaryPath, localPath)
 }
 
-// Strip the header as it arrives, then verify and remove the trailer in
-// the temporary file. A login banner or logout message must not become
-// file content, even if the remote shell reports success.
+// stdout must contain exactly tag + file + tag. Strip the leading tag as
+// bytes arrive. The trailing one can be checked in place once SSH exits.
 type downloadWriter struct {
-	header string
-	file   *os.File
-	err    error
+	file     *os.File
+	tag      string
+	received int64
+	err      error
 }
 
-func (output *downloadWriter) Write(data []byte) (int, error) {
-	n := min(len(output.header), len(data))
-	if string(data[:n]) != output.header[:n] {
-		output.err = errors.New("unexpected output before download")
-		return 0, output.err
+func (w *downloadWriter) Write(data []byte) (int, error) {
+	header := w.tag[min(w.received, transferTagSize):]
+	n := min(len(header), len(data))
+	if string(data[:n]) != header[:n] {
+		w.err = errors.New("unexpected output before download")
+		return 0, w.err
 	}
-	output.header = output.header[n:]
-	written, err := output.file.Write(data[n:])
-	output.err = err
+	written, err := w.file.Write(data[n:])
+	w.received += int64(n + written)
+	w.err = err
 	return n + written, err
 }
 
-func (output *downloadWriter) finish(tag string) error {
-	if output.header != "" {
-		return errors.New("missing download header")
+func (w *downloadWriter) finish() error {
+	size := w.received - 2*transferTagSize
+	if size < 0 {
+		return errors.New("incomplete download")
 	}
 	var trailer [transferTagSize]byte
-	size, err := output.file.Seek(-transferTagSize, io.SeekEnd)
-	if err != nil {
+	if _, err := w.file.ReadAt(trailer[:], size); err != nil {
 		return err
 	}
-	if _, err := io.ReadFull(output.file, trailer[:]); err != nil {
-		return err
-	}
-	if string(trailer[:]) != tag {
+	if string(trailer[:]) != w.tag {
 		return errors.New("missing download trailer or unexpected trailing output")
 	}
-	return output.file.Truncate(size)
+	return w.file.Truncate(size)
 }
 
 func quotePOSIXShell(value string) string {

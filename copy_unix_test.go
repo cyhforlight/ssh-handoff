@@ -3,7 +3,6 @@
 package main
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"io"
@@ -95,17 +94,6 @@ func TestRunExecReportsLocalIOFailures(t *testing.T) {
 				t.Fatalf("runExec() = %v, want local %s error for %s", err, operation, path)
 			}
 		})
-	}
-}
-
-func assertFileContents(t *testing.T, path string, want []byte) {
-	t.Helper()
-	got, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !bytes.Equal(got, want) {
-		t.Fatalf("%s contents differ: got %d bytes, want %d", path, len(got), len(want))
 	}
 }
 
