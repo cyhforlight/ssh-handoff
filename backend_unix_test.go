@@ -209,6 +209,10 @@ case " $* " in
 *" blocked-input "*) exec 3<&0; sleep 2 <&3 >/dev/null 2>&1 & exec sleep 5 ;;
 *" timeout "*) sleep 5 ;;
 *" output-timeout "*) printf x; sleep 5 ;;
+*" silent "*) exit 0 ;;
+*" banner "*) printf 'welcome\n'; exec sh -c "$command" ;;
+*" footer "*) sh -c "$command"; printf 'logout\n' ;;
+*" consume "*) read -r line; exec sh -c "$command" ;;
 *"ssh-handoff-copy-failure"*) printf partial; printf 'copy failed\n' >&2; exit 9 ;;
 *" -T "*) exec sh -c "$command" ;;
 *) while IFS= read -r line; do eval "$line"; done ;;

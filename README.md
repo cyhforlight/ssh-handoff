@@ -146,7 +146,7 @@ ssh-handoff copy upload <session-id> <local-path> <remote-path>
 ssh-handoff copy download <session-id> <remote-path> <local-path>
 ```
 
-`copy` 通过 `exec` session 的独立 command channel 传输单个普通文件。上传把本地文件作为远端命令的原始 stdin，下载把远端命令的原始 stdout 写入本地文件，因此文本和二进制内容都不会经过 JSON、UTF-8 或换行转换：
+`copy` 通过 `exec` session 的独立 command channel 传输单个普通文件。文件内容按原始字节传输，文本和二进制内容都不会经过 JSON、UTF-8 或换行转换。
 
 ```sh
 ssh-handoff copy upload A3B4 ./app.tar /tmp/app.tar
@@ -155,7 +155,9 @@ ssh-handoff copy download A3B4 /var/log/app.log ./app.log
 
 本地和远端目标都先写入同目录的临时文件。上传确认本地读取和临时文件传输均成功后，再通过一个独立 command channel 提交远端文件；下载确认本地写入和传输成功后替换本地目标。这样本地读写失败不会发布不完整文件。上传异常中断或共享连接丢失时，可能留下 `.ssh-handoff-` 临时文件。
 
-远端需要 POSIX Shell 以及 `cat`、`mv`、`rm`；下载还要求 exec channel 的 stdout 只包含命令输出。远端路径按字面值处理，可以是绝对路径或相对于远端初始目录的相对路径；不展开 `~`、环境变量或通配符。不支持目录、文件属性、进度和断点续传；源路径指向符号链接时传输其目标文件的内容。
+远端需要 POSIX Shell 以及 `cat`、`mv`、`rm`。远端的启动脚本应保留 stdin 给工作命令，下载时 stdout 应只包含工作命令的输出。工具会检查传输边界以发现额外的登录提示等干扰，不校验文件内容。
+
+远端路径按字面值处理，可以是绝对路径或相对于远端初始目录的相对路径；不展开 `~`、环境变量或通配符。不支持目录、文件属性、进度和断点续传；源路径指向符号链接时传输其目标文件的内容。
 
 ### `list`
 
@@ -268,7 +270,7 @@ PTY（伪终端）让远端程序以连接到终端的方式运行，输出中�
 copied upload via A3B4
 ```
 
-失败信息写入 stderr，并以非零状态退出。传输失败时不会替换已有目标文件。
+失败信息写入 stderr，并以非零状态退出。下载失败或上传在提交前失败时，已有目标文件会保留。如果上传提交时连接中断，远端可能已经替换文件。收到提交未确认的提示后，请先核对远端目标再决定是否重试。
 
 ### `list`
 

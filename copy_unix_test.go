@@ -108,3 +108,33 @@ func assertFileContents(t *testing.T, path string, want []byte) {
 		t.Fatalf("%s contents differ: got %d bytes, want %d", path, len(got), len(want))
 	}
 }
+
+func TestCopyRejectsMissingOrContaminatedData(t *testing.T) {
+	installFakeSSH(t)
+	dir := t.TempDir()
+	source := filepath.Join(dir, "source")
+	destination := filepath.Join(dir, "destination")
+	if err := os.WriteFile(source, []byte("first\nsecond\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	original := []byte("original")
+	if err := os.WriteFile(destination, original, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, test := range []struct {
+		host     string
+		transfer func(*session, string, string, io.Writer) error
+	}{
+		{"silent", downloadFile},
+		{"silent", uploadFile},
+		{"banner", downloadFile},
+		{"footer", downloadFile},
+		{"consume", uploadFile},
+	} {
+		session := &session{sessionSpec: testSessionSpec(test.host, modeExec)}
+		if err := test.transfer(session, source, destination, io.Discard); err == nil {
+			t.Errorf("copy via %s unexpectedly succeeded", test.host)
+		}
+		assertFileContents(t, destination, original)
+	}
+}
