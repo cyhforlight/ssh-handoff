@@ -3,6 +3,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"io"
@@ -95,16 +96,11 @@ func serveOpenSession(
 	session.Platform.PlinkPID = terminal.PID()
 	session.Platform.PlinkCreationTime = terminal.CreationTime()
 
-	outputDone := make(chan struct{})
-	go func() {
-		_, _ = io.Copy(stdout, terminal.Output)
-		close(outputDone)
-	}()
+	outputDone := relayTerminalOutput(stdout, terminal.Output, terminal.Terminate)
 	processDone := make(chan windowsProcessResult, 1)
 	go func() {
 		exitCode, waitErr := terminal.Wait()
-		<-outputDone
-		processDone <- windowsProcessResult{exitCode: exitCode, err: waitErr}
+		processDone <- windowsProcessResult{exitCode: exitCode, err: cmp.Or(<-outputDone, waitErr)}
 	}()
 
 	if err := waitForPlinkShare(session, 2*time.Second); err != nil {

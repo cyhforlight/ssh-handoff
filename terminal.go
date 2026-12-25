@@ -89,3 +89,28 @@ func readTerminalInput(input *os.File, output chan<- []byte, failures chan<- err
 		}
 	}
 }
+
+// A closed PTY can report a read error instead of EOF. Report stdout
+// failures separately and keep draining during shutdown: ClosePseudoConsole
+// may block if its output pipe fills.
+func relayTerminalOutput(stdout io.Writer, terminal io.Reader, terminate func()) <-chan error {
+	done := make(chan error, 1)
+	go func() {
+		buffer := make([]byte, 32*1024)
+		var outputErr error
+		for {
+			n, readErr := terminal.Read(buffer)
+			if n > 0 && outputErr == nil {
+				_, outputErr = stdout.Write(buffer[:n])
+				if outputErr != nil {
+					terminate()
+				}
+			}
+			if readErr != nil {
+				done <- outputErr
+				return
+			}
+		}
+	}()
+	return done
+}

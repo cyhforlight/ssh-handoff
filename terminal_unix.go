@@ -3,6 +3,7 @@
 package main
 
 import (
+	"cmp"
 	"errors"
 	"io"
 	"os"
@@ -30,9 +31,14 @@ func serveOpenSession(_ *sessionRegistry, session *session, stdin *os.File, stdo
 	}
 	defer func() { _ = terminal.Close() }()
 
+	terminate := func() { _ = cmd.Process.Signal(unix.SIGTERM) }
+	shutdown := make(chan os.Signal, 1)
+	signal.Notify(shutdown, unix.SIGTERM, unix.SIGHUP, unix.SIGPIPE)
+	defer signal.Stop(shutdown)
+
 	previousState, err := term.MakeRaw(int(stdin.Fd()))
 	if err != nil {
-		terminateProcess(cmd.Process)
+		terminate()
 		writeTextf(stderr, "ssh-handoff open: %v\n", err)
 		return 2
 	}
@@ -43,26 +49,16 @@ func serveOpenSession(_ *sessionRegistry, session *session, stdin *os.File, stdo
 	inputErrors := make(chan error, 1)
 	go readTerminalInput(stdin, input, inputErrors)
 
-	outputDone := make(chan struct{})
-	go func() {
-		_, _ = io.Copy(stdout, terminal)
-		close(outputDone)
-	}()
-
+	outputDone := relayTerminalOutput(stdout, terminal, terminate)
 	processDone := make(chan error, 1)
 	go func() {
 		waitErr := cmd.Wait()
-		<-outputDone
-		processDone <- waitErr
+		processDone <- cmp.Or(<-outputDone, waitErr)
 	}()
 
 	resize := make(chan os.Signal, 1)
 	signal.Notify(resize, unix.SIGWINCH)
 	defer signal.Stop(resize)
-
-	shutdown := make(chan os.Signal, 1)
-	signal.Notify(shutdown, unix.SIGTERM, unix.SIGHUP)
-	defer signal.Stop(shutdown)
 
 	controller := handoffController{remote: terminal}
 
@@ -71,7 +67,7 @@ func serveOpenSession(_ *sessionRegistry, session *session, stdin *os.File, stdo
 		case data := <-input:
 			changed, inputErr := controller.handleInput(data)
 			if inputErr != nil {
-				terminateProcess(cmd.Process)
+				terminate()
 				writeTextf(stderr, "\r\nssh-handoff: write session: %v\r\n", inputErr)
 				return 2
 			}
@@ -80,19 +76,19 @@ func serveOpenSession(_ *sessionRegistry, session *session, stdin *os.File, stdo
 			}
 		case <-controller.keepaliveTick:
 			if err := controller.keepalive(); err != nil {
-				terminateProcess(cmd.Process)
+				terminate()
 				writeTextf(stderr, "\r\nssh-handoff: keepalive: %v\r\n", err)
 				return 2
 			}
 		case <-resize:
 			_ = pty.InheritSize(stdin, terminal)
 		case <-shutdown:
-			terminateProcess(cmd.Process)
+			terminate()
 		case inputErr := <-inputErrors:
 			if inputErr != nil && !errors.Is(inputErr, io.EOF) {
 				writeTextf(stderr, "\r\nssh-handoff: %v\r\n", inputErr)
 			}
-			terminateProcess(cmd.Process)
+			terminate()
 		case waitErr := <-processDone:
 			if waitErr == nil {
 				return 0

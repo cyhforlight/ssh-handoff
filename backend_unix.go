@@ -6,13 +6,10 @@ import (
 	"cmp"
 	"context"
 	"fmt"
-	"os"
 	"os/exec"
 	"strconv"
 	"strings"
 	"time"
-
-	"golang.org/x/sys/unix"
 )
 
 func platformOpenHelp() string {
@@ -124,8 +121,4 @@ func closeSession(session *session) error {
 	}
 	message := cmp.Or(strings.TrimSpace(string(output)), err.Error())
 	return fmt.Errorf("session %s did not close: %s", session.ID, message)
-}
-
-func terminateProcess(process *os.Process) {
-	_ = process.Signal(unix.SIGTERM)
 }
