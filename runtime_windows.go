@@ -62,12 +62,11 @@ func validatePrivateDirectory(path string) error {
 	return nil
 }
 
-func withRegistryLock(dir string, action func() error) error {
+func lockRegistry(dir string) (func(), error) {
 	file, err := os.OpenFile(filepath.Join(dir, ".registry.lock"), os.O_CREATE|os.O_RDWR, 0o600)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	defer func() { _ = file.Close() }()
 
 	var overlapped windows.Overlapped
 	handle := windows.Handle(file.Fd())
@@ -79,12 +78,13 @@ func withRegistryLock(dir string, action func() error) error {
 		0,
 		&overlapped,
 	); err != nil {
-		return err
+		_ = file.Close()
+		return nil, err
 	}
-	defer func() {
+	return func() {
 		_ = windows.UnlockFileEx(handle, 0, 1, 0, &overlapped)
-	}()
-	return action()
+		_ = file.Close()
+	}, nil
 }
 
 func processAlive(pid int) bool {

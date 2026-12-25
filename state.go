@@ -70,33 +70,34 @@ func (registry *sessionRegistry) create(spec sessionSpec) (*session, error) {
 	if err := ensurePrivateDirectory(registry.dir); err != nil {
 		return nil, err
 	}
-	var created *session
-	err := withRegistryLock(registry.dir, func() error {
-		sessions, err := registry.loadAll()
-		if err != nil {
-			return err
-		}
-		sessions = slices.DeleteFunc(sessions, func(session *session) bool {
-			if processAlive(session.PID) {
-				return false
-			}
-			registry.removeFiles(session.ID)
-			return true
-		})
+	unlock, err := lockRegistry(registry.dir)
+	if err != nil {
+		return nil, err
+	}
+	defer unlock()
 
-		if err := checkPendingTarget(spec.Connection, sessions); err != nil {
-			return err
-		}
-		id := newSessionID(sessions)
-		created = &session{
-			ID:          id,
-			sessionSpec: spec,
-			Platform:    newPlatformSessionState(registry.dir, id),
-			PID:         os.Getpid(),
-		}
-		return registry.write(created)
-	})
-	return created, err
+	live, staleIDs, err := registry.scan()
+	if err != nil {
+		return nil, err
+	}
+	for _, id := range staleIDs {
+		registry.removeFiles(id)
+	}
+
+	if err := checkPendingTarget(spec.Connection, live); err != nil {
+		return nil, err
+	}
+	id := newSessionID(live)
+	created := &session{
+		ID:          id,
+		sessionSpec: spec,
+		Platform:    newPlatformSessionState(registry.dir, id),
+		PID:         os.Getpid(),
+	}
+	if err := registry.write(created); err != nil {
+		return nil, err
+	}
+	return created, nil
 }
 
 func (registry *sessionRegistry) resolve(id string) (*session, error) {
@@ -145,21 +146,21 @@ func (registry *sessionRegistry) write(session *session) error {
 	return nil
 }
 
-func (registry *sessionRegistry) loadAll() ([]*session, error) {
+func (registry *sessionRegistry) scan() (live []*session, staleIDs []string, err error) {
 	if err := validatePrivateDirectory(registry.dir); err != nil {
 		if errors.Is(err, os.ErrNotExist) {
-			return nil, nil
+			return nil, nil, nil
 		}
-		return nil, err
+		return nil, nil, err
 	}
 	entries, err := os.ReadDir(registry.dir)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
-			return nil, nil
+			return nil, nil, nil
 		}
-		return nil, err
+		return nil, nil, err
 	}
-	sessions := make([]*session, 0, len(entries))
+	live = make([]*session, 0, len(entries))
 	for _, entry := range entries {
 		if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".json") {
 			continue
@@ -170,13 +171,18 @@ func (registry *sessionRegistry) loadAll() ([]*session, error) {
 		}
 		session, err := registry.load(id)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
-		if session != nil {
-			sessions = append(sessions, session)
+		if session == nil {
+			continue
+		}
+		if processAlive(session.PID) {
+			live = append(live, session)
+		} else {
+			staleIDs = append(staleIDs, id)
 		}
 	}
-	return sessions, nil
+	return live, staleIDs, nil
 }
 
 func (registry *sessionRegistry) load(id string) (*session, error) {
@@ -199,13 +205,8 @@ func (registry *sessionRegistry) load(id string) (*session, error) {
 }
 
 func (registry *sessionRegistry) list() ([]*session, error) {
-	sessions, err := registry.loadAll()
-	if err != nil {
-		return nil, err
-	}
-	return slices.DeleteFunc(sessions, func(session *session) bool {
-		return !processAlive(session.PID)
-	}), nil
+	live, _, err := registry.scan()
+	return live, err
 }
 
 func (registry *sessionRegistry) statePath(id string) string {

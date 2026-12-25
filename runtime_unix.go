@@ -20,19 +20,23 @@ type platformSessionState struct {
 	ControlPath string `json:"control_path"`
 }
 
+func controlPath(dir, id string) string {
+	return filepath.Join(dir, id+".sock")
+}
+
 func newPlatformSessionState(dir, id string) platformSessionState {
-	return platformSessionState{ControlPath: filepath.Join(dir, id+".sock")}
+	return platformSessionState{ControlPath: controlPath(dir, id)}
 }
 
 func removePlatformSessionFiles(dir, id string) {
-	_ = os.Remove(newPlatformSessionState(dir, id).ControlPath)
+	_ = os.Remove(controlPath(dir, id))
 }
 
 func runtimeDirectory() string {
 	base := cmp.Or(os.Getenv("XDG_RUNTIME_DIR"), os.TempDir())
 	name := fmt.Sprintf("ssh-handoff-%d", os.Getuid())
 	dir := filepath.Join(base, name)
-	if len(newPlatformSessionState(dir, "ABCD").ControlPath) > maximumControlPath {
+	if len(controlPath(dir, "ABCD")) > maximumControlPath {
 		return filepath.Join("/tmp", name)
 	}
 	return dir
@@ -77,16 +81,17 @@ func privateDirectoryPermissions(path string) (uint32, error) {
 	return uint32(stat.Mode & 0o777), nil
 }
 
-func withRegistryLock(dir string, action func() error) error {
+func lockRegistry(dir string) (func(), error) {
 	file, err := os.OpenFile(filepath.Join(dir, ".registry.lock"), os.O_CREATE|os.O_RDWR, 0o600)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	defer func() { _ = file.Close() }()
+
 	if err := unix.Flock(int(file.Fd()), unix.LOCK_EX); err != nil {
-		return err
+		_ = file.Close()
+		return nil, err
 	}
-	return action()
+	return func() { _ = file.Close() }, nil
 }
 
 func processAlive(pid int) bool {
