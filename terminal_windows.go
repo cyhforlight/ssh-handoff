@@ -207,7 +207,7 @@ func enableVirtualTerminalOutput(consoleOutput *os.File) (func(), error) {
 	if err := windows.GetConsoleMode(console, &mode); err != nil {
 		return func() {}, nil
 	}
-	if err := windows.SetConsoleMode(console, mode|windows.ENABLE_VIRTUAL_TERMINAL_PROCESSING); err != nil {
+	if err := windows.SetConsoleMode(console, mode|windows.ENABLE_PROCESSED_OUTPUT|windows.ENABLE_VIRTUAL_TERMINAL_PROCESSING); err != nil {
 		return func() {}, err
 	}
 	return func() { _ = windows.SetConsoleMode(console, mode) }, nil

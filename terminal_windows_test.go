@@ -48,6 +48,7 @@ func TestEnableVirtualTerminalOutput(t *testing.T) {
 		mode uint32
 	}{
 		{"enable", baseMode},
+		{"unprocessed", windows.ENABLE_WRAP_AT_EOL_OUTPUT},
 		{"already_enabled", baseMode | windows.ENABLE_VIRTUAL_TERMINAL_PROCESSING},
 	} {
 		t.Run(test.name, func(t *testing.T) {
@@ -62,7 +63,7 @@ func TestEnableVirtualTerminalOutput(t *testing.T) {
 			if err := windows.GetConsoleMode(console, &mode); err != nil {
 				t.Fatal(err)
 			}
-			if want := test.mode | windows.ENABLE_VIRTUAL_TERMINAL_PROCESSING; mode != want {
+			if want := test.mode | windows.ENABLE_PROCESSED_OUTPUT | windows.ENABLE_VIRTUAL_TERMINAL_PROCESSING; mode != want {
 				t.Fatalf("enabled mode = %#x, want %#x", mode, want)
 			}
 
