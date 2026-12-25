@@ -21,12 +21,6 @@ const (
 	closeUsage = "ssh-handoff close <session-id>"
 )
 
-type openOptions struct {
-	Connection connectionSpec
-	Note       string
-	Mode       executionMode
-}
-
 func main() {
 	os.Exit(runCLI(os.Args[1:], os.Stdin, os.Stdout, os.Stderr))
 }
@@ -69,7 +63,7 @@ func openCommand(registry *sessionRegistry, args []string, stdin *os.File, stdou
 		return 2
 	}
 
-	session, err := registry.create(options.Note, options.Mode, options.Connection)
+	session, err := registry.create(options)
 	if err != nil {
 		writeTextf(stderr, "ssh-handoff open: %v\n", err)
 		return 2
@@ -85,7 +79,7 @@ func openCommand(registry *sessionRegistry, args []string, stdin *os.File, stdou
 	return serveOpenSession(registry, session, stdin, stdout, stderr)
 }
 
-func parseOpenArguments(args []string) (openOptions, error) {
+func parseOpenArguments(args []string) (sessionSpec, error) {
 	flags := flag.NewFlagSet("open", flag.ContinueOnError)
 	flags.SetOutput(io.Discard)
 	host := flags.String("host", "", "SSH host")
@@ -96,15 +90,10 @@ func parseOpenArguments(args []string) (openOptions, error) {
 	note := flags.String("note", "", "session note")
 	modeText := flags.String("mode", string(modeExec), "exec or shell-pty")
 	if err := flags.Parse(args); err != nil {
-		return openOptions{}, err
+		return sessionSpec{}, err
 	}
 	if flags.NArg() != 0 {
-		return openOptions{}, errors.New("usage: " + openUsage)
-	}
-
-	mode, err := parseMode(*modeText)
-	if err != nil {
-		return openOptions{}, err
+		return sessionSpec{}, errors.New("usage: " + openUsage)
 	}
 
 	present := make(map[string]bool)
@@ -119,19 +108,16 @@ func parseOpenArguments(args []string) (openOptions, error) {
 	}
 	if present["profile"] {
 		if *profile == "" {
-			return openOptions{}, errors.New("profile is required")
+			return sessionSpec{}, errors.New("profile is required")
 		}
 		for _, name := range []string{"host", "user", "port", "identity"} {
 			if present[name] {
-				return openOptions{}, fmt.Errorf("--profile cannot be combined with --%s", name)
+				return sessionSpec{}, fmt.Errorf("--profile cannot be combined with --%s", name)
 			}
 		}
 		connection = connectionSpec{Profile: *profile}
 	}
-	if err := connection.validate(); err != nil {
-		return openOptions{}, err
-	}
-	return openOptions{Connection: connection, Note: *note, Mode: mode}, nil
+	return sessionSpec{Connection: connection, Note: *note, Mode: executionMode(*modeText)}, nil
 }
 
 func runCommand(registry *sessionRegistry, args []string, stdin io.Reader, stdout io.Writer) int {

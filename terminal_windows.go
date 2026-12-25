@@ -114,7 +114,7 @@ func serveOpenSession(
 		return 2
 	}
 
-	if err := registry.update(session); err != nil {
+	if err := registry.write(session); err != nil {
 		terminal.Terminate()
 		<-processDone
 		writeTextf(stderr, "ssh-handoff open: %v\n", err)

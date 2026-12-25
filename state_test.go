@@ -7,24 +7,32 @@ import (
 	"testing"
 )
 
+func testSessionSpec(host string, mode executionMode) sessionSpec {
+	return sessionSpec{
+		Connection: connectionSpec{Host: host, User: "operator", Port: 22},
+		Mode:       mode,
+	}
+}
+
 func TestSessionRegistryLifecycle(t *testing.T) {
 	registry := &sessionRegistry{dir: t.TempDir()}
-	connection := connectionSpec{Host: "example.com", User: "operator", Port: 22}
-	live, err := registry.create("active", modeExec, connection)
+	spec := testSessionSpec("example.com", modeExec)
+	spec.Note = "active"
+	live, err := registry.create(spec)
 	if err != nil {
 		t.Fatal(err)
 	}
-	stale, err := registry.create("stale", modeExec, connection)
+	stale, err := registry.create(testSessionSpec("stale", modeExec))
 	if err != nil {
 		t.Fatal(err)
 	}
 	stale.PID = 0
-	if err := registry.update(stale); err != nil {
+	if err := registry.write(stale); err != nil {
 		t.Fatal(err)
 	}
 
 	resolved, err := registry.resolve(strings.ToLower(live.ID))
-	if err != nil || resolved.ID != live.ID {
+	if err != nil || resolved.ID != live.ID || resolved.sessionSpec != spec {
 		t.Fatalf("resolve live session = %#v, %v", resolved, err)
 	}
 	if _, err := registry.resolve(stale.ID); !errors.Is(err, errSessionNotFound) {
@@ -38,7 +46,7 @@ func TestSessionRegistryLifecycle(t *testing.T) {
 		t.Fatalf("queries removed stale session: %v", err)
 	}
 
-	created, err := registry.create("new", modeShellPTY, connection)
+	created, err := registry.create(testSessionSpec("new", modeShellPTY))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -61,6 +69,26 @@ func TestSessionRegistryResolveRejectsPaths(t *testing.T) {
 	for _, id := range []string{"", "../ABCD", `..\ABCD`, "ABCD.json"} {
 		if _, err := registry.resolve(id); !errors.Is(err, errSessionNotFound) {
 			t.Errorf("resolve(%q) = %v, want not found", id, err)
+		}
+	}
+}
+
+func TestSessionRegistryRejectsUnknownModes(t *testing.T) {
+	registry := &sessionRegistry{dir: t.TempDir()}
+	live, err := registry.create(testSessionSpec("example.com", modeExec))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, mode := range []executionMode{"", "unknown"} {
+		live.Mode = mode
+		if _, err := registry.create(live.sessionSpec); err == nil {
+			t.Errorf("created session with mode %q", mode)
+		}
+		if err := registry.write(live); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := registry.resolve(live.ID); !errors.Is(err, errSessionNotFound) {
+			t.Errorf("resolve mode %q: %v, want not found", mode, err)
 		}
 	}
 }

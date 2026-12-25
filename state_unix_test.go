@@ -13,7 +13,7 @@ import (
 
 func TestSessionRegistryResolveIgnoresOtherRecords(t *testing.T) {
 	registry := &sessionRegistry{dir: t.TempDir()}
-	live, err := registry.create("", modeExec, connectionSpec{Host: "example.com", User: "operator", Port: 22})
+	live, err := registry.create(testSessionSpec("example.com", modeExec))
 	if err != nil {
 		t.Fatal(err)
 	}

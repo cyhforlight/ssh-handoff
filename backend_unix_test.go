@@ -36,7 +36,7 @@ func TestSSHDownstreamOverridesLoginConfig(t *testing.T) {
 			if err := os.WriteFile(config, []byte(configuration), 0o600); err != nil {
 				t.Fatal(err)
 			}
-			session := &session{Connection: connectionSpec{Profile: "fixture"}, Mode: test.mode}
+			session := &session{sessionSpec: sessionSpec{Connection: connectionSpec{Profile: "fixture"}, Mode: test.mode}}
 			args := append([]string{"-G", "-F", config}, sshDownstreamArgs(session)...)
 			if test.mode == modeExec {
 				args = append(args, "printf test")
@@ -79,7 +79,7 @@ func TestSSHSessionCommandsStayForegroundInteractive(t *testing.T) {
 	if err := os.WriteFile(config, []byte(configuration), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	session := &session{Connection: connectionSpec{Profile: "fixture"}, Mode: modeExec}
+	session := &session{sessionSpec: sessionSpec{Connection: connectionSpec{Profile: "fixture"}, Mode: modeExec}}
 	for _, test := range []struct {
 		name string
 		args []string
@@ -159,10 +159,9 @@ func TestExecuteSession(t *testing.T) {
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
 			session := &session{
-				ID:         "ABCD",
-				Connection: connectionSpec{Host: cmp.Or(test.host, "example.com"), User: "operator", Port: 22},
-				Mode:       test.mode,
-				Platform:   platformSessionState{ControlPath: filepath.Join(t.TempDir(), "control")},
+				ID:          "ABCD",
+				sessionSpec: testSessionSpec(cmp.Or(test.host, "example.com"), test.mode),
+				Platform:    platformSessionState{ControlPath: filepath.Join(t.TempDir(), "control")},
 			}
 			output := make(map[outputStream]string)
 			status, err := executeSession(session, test.command, test.timeout, func(stream outputStream, data []byte) error {
@@ -269,10 +268,7 @@ func TestSSHCommandContextBoundsInheritedOutput(t *testing.T) {
 
 func TestShellPTYTimeoutWithInheritedInput(t *testing.T) {
 	installFakeSSH(t)
-	session := &session{
-		Mode:       modeShellPTY,
-		Connection: connectionSpec{Host: "blocked-input", User: "operator", Port: 22},
-	}
+	session := &session{sessionSpec: testSessionSpec("blocked-input", modeShellPTY)}
 	script := strings.Repeat("#\n", 1<<20)
 	started := time.Now()
 	status, err := executeSession(session, script, 100*time.Millisecond, func(outputStream, []byte) error { return nil })

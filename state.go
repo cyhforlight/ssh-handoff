@@ -20,13 +20,27 @@ const (
 
 const sessionIDAlphabet = "ABCDEFGHJKMNPRSTUVWXYZ2345689"
 
+type sessionSpec struct {
+	Connection connectionSpec `json:"connection"`
+	Note       string         `json:"note,omitzero"`
+	Mode       executionMode  `json:"mode"`
+}
+
+func (spec sessionSpec) validate() error {
+	if spec.Mode != modeExec && spec.Mode != modeShellPTY {
+		return fmt.Errorf("invalid mode %q; expected exec or shell-pty", spec.Mode)
+	}
+	if err := spec.Connection.validate(); err != nil {
+		return err
+	}
+	return validatePlatformConnection(spec.Connection)
+}
+
 type session struct {
-	ID         string               `json:"id"`
-	Connection connectionSpec       `json:"connection"`
-	Note       string               `json:"note,omitzero"`
-	Mode       executionMode        `json:"mode"`
-	Platform   platformSessionState `json:"platform"`
-	PID        int                  `json:"pid"`
+	ID string `json:"id"`
+	sessionSpec
+	Platform platformSessionState `json:"platform"`
+	PID      int                  `json:"pid"`
 }
 
 type sessionRegistry struct {
@@ -45,27 +59,12 @@ func (err *sessionUnavailableError) Error() string {
 	return err.message
 }
 
-func parseMode(value string) (executionMode, error) {
-	mode := executionMode(value)
-	if mode != modeExec && mode != modeShellPTY {
-		return "", fmt.Errorf("invalid mode %q; expected exec or shell-pty", value)
-	}
-	return mode, nil
-}
-
 func newSessionRegistry() *sessionRegistry {
 	return &sessionRegistry{dir: runtimeDirectory()}
 }
 
-func (registry *sessionRegistry) create(
-	note string,
-	mode executionMode,
-	connection connectionSpec,
-) (*session, error) {
-	if err := connection.validate(); err != nil {
-		return nil, err
-	}
-	if err := validatePlatformConnection(connection); err != nil {
+func (registry *sessionRegistry) create(spec sessionSpec) (*session, error) {
+	if err := spec.validate(); err != nil {
 		return nil, err
 	}
 	if err := ensurePrivateDirectory(registry.dir); err != nil {
@@ -87,20 +86,14 @@ func (registry *sessionRegistry) create(
 
 		id := newSessionID(sessions)
 		created = &session{
-			ID:         id,
-			Connection: connection,
-			Note:       note,
-			Mode:       mode,
-			Platform:   newPlatformSessionState(registry.dir, id),
-			PID:        os.Getpid(),
+			ID:          id,
+			sessionSpec: spec,
+			Platform:    newPlatformSessionState(registry.dir, id),
+			PID:         os.Getpid(),
 		}
 		return registry.write(created)
 	})
 	return created, err
-}
-
-func (registry *sessionRegistry) update(session *session) error {
-	return registry.write(session)
 }
 
 func (registry *sessionRegistry) resolve(id string) (*session, error) {
@@ -126,8 +119,9 @@ func (registry *sessionRegistry) resolve(id string) (*session, error) {
 }
 
 func (registry *sessionRegistry) removeFiles(id string) {
-	_ = os.Remove(registry.statePath(id))
+	// Keep the ID reserved until its platform resources have been released.
 	removePlatformSessionFiles(registry.dir, id)
+	_ = os.Remove(registry.statePath(id))
 }
 
 func (registry *sessionRegistry) write(session *session) error {
@@ -195,10 +189,7 @@ func (registry *sessionRegistry) load(id string) (*session, error) {
 	if err := json.Unmarshal(data, &session); err != nil || session.ID != id {
 		return nil, nil
 	}
-	if err := session.Connection.validate(); err != nil {
-		return nil, nil
-	}
-	if err := validatePlatformConnection(session.Connection); err != nil {
+	if err := session.validate(); err != nil {
 		return nil, nil
 	}
 	return &session, nil

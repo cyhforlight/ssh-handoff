@@ -17,11 +17,7 @@ func TestCopyCommand(t *testing.T) {
 	installFakeSSH(t)
 	dir := t.TempDir()
 	registry := &sessionRegistry{dir: dir}
-	session, err := registry.create(
-		"",
-		modeExec,
-		connectionSpec{Host: "example.com", User: "operator", Port: 22},
-	)
+	session, err := registry.create(testSessionSpec("example.com", modeExec))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -68,10 +64,7 @@ func TestCopyCommand(t *testing.T) {
 
 func TestRunTransferReportsLocalIOFailures(t *testing.T) {
 	installFakeSSH(t)
-	session := &session{
-		Mode:       modeExec,
-		Connection: connectionSpec{Host: "example.com", User: "operator", Port: 22},
-	}
+	session := &session{sessionSpec: testSessionSpec("example.com", modeExec)}
 	for _, operation := range []string{"read", "write"} {
 		t.Run(operation, func(t *testing.T) {
 			path := filepath.Join(t.TempDir(), "file")
