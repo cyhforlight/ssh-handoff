@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"io"
@@ -42,26 +43,10 @@ func executeSession(
 	}
 
 	streams := newSerializedOutput(emit)
-	var inputErr error
 	if session.Mode == modeShellPTY {
 		writer := streams.writer(streamOutput)
 		cmd.Stdout, cmd.Stderr = writer, writer
-		input, pipeErr := cmd.StdinPipe()
-		if pipeErr != nil {
-			return runStatus{}, pipeErr
-		}
-		err = cmd.Start()
-		if err == nil {
-			_, inputErr = io.WriteString(
-				input,
-				strings.TrimRight(remoteCommand, "\n")+"\nexit\n",
-			)
-			if inputErr != nil {
-				_ = input.Close()
-			}
-			err = cmd.Wait()
-		}
-		_ = input.Close()
+		err = runShellPTY(cmd, remoteCommand)
 	} else {
 		cmd.Stdout = streams.writer(streamStdout)
 		cmd.Stderr = streams.writer(streamStderr)
@@ -84,9 +69,27 @@ func executeSession(
 			return runStatus{}, err
 		}
 		exitCode = exitError.ExitCode()
-	} else if inputErr != nil {
-		return runStatus{}, inputErr
 	}
 	status.ExitCode = &exitCode
 	return status, nil
+}
+
+func runShellPTY(cmd *exec.Cmd, command string) error {
+	input, err := cmd.StdinPipe()
+	if err != nil {
+		return err
+	}
+	if err := cmd.Start(); err != nil {
+		return err
+	}
+
+	// Keep stdin open until the shell exits. Wait must run concurrently so
+	// it can close the pipe even if a large write is blocked at timeout.
+	done := make(chan error)
+	go func() { done <- cmd.Wait() }()
+	_, inputErr := io.WriteString(input, strings.TrimRight(command, "\n")+"\nexit\n")
+	if inputErr != nil {
+		_ = input.Close()
+	}
+	return cmp.Or(<-done, inputErr)
 }

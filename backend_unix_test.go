@@ -204,6 +204,7 @@ case " $* " in
 *" -O exit "*) exit 0 ;;
 *" exec-result "*) printf 'server\n'; printf 'warning\n' >&2; exit 7 ;;
 *" startup-failure "*) printf 'startup failed\n' >&2; exit 255 ;;
+*" blocked-input "*) exec 3<&0; sleep 2 <&3 >/dev/null 2>&1 & exec sleep 5 ;;
 *" timeout "*) sleep 5 ;;
 *" output-timeout "*) printf x; sleep 5 ;;
 *"ssh-handoff-copy-test"*) for command do :; done; exec sh -c "$command" ;;
@@ -263,5 +264,22 @@ func TestSSHCommandContextBoundsInheritedOutput(t *testing.T) {
 	}
 	if elapsed := time.Since(started); elapsed >= time.Second {
 		t.Fatalf("Wait took %s; inherited output pipe was not bounded", elapsed)
+	}
+}
+
+func TestShellPTYTimeoutWithInheritedInput(t *testing.T) {
+	installFakeSSH(t)
+	session := &session{
+		Mode:       modeShellPTY,
+		Connection: connectionSpec{Host: "blocked-input", User: "operator", Port: 22},
+	}
+	script := strings.Repeat("#\n", 1<<20)
+	started := time.Now()
+	status, err := executeSession(session, script, 100*time.Millisecond, func(outputStream, []byte) error { return nil })
+	if err != nil || !status.TimedOut {
+		t.Fatalf("expected timeout, got %+v, %v", status, err)
+	}
+	if elapsed := time.Since(started); elapsed >= time.Second {
+		t.Fatalf("blocked on inherited stdin for %v", elapsed)
 	}
 }
