@@ -24,15 +24,13 @@ func (terminal *interactiveTerminal) interact(
 	stderr io.Writer,
 	shutdown <-chan os.Signal,
 ) int {
-	input := make(chan []byte, 1)
-	inputErrors := make(chan error, 1)
-	go readTerminalInput(stdin, input, inputErrors)
+	input := readTerminalInput(stdin)
 
 	controller := handoffController{remote: terminal.Input}
 	for {
 		select {
-		case data := <-input:
-			changed, err := controller.handleInput(data)
+		case read := <-input:
+			changed, err := controller.handleInput(read.data)
 			if err != nil {
 				terminal.abort()
 				writeTextf(stderr, "\r\nssh-handoff: write session: %v\r\n", err)
@@ -40,6 +38,12 @@ func (terminal *interactiveTerminal) interact(
 			}
 			if changed {
 				writeText(stderr, controller.handoffMessage(sessionID))
+			}
+			if read.err != nil {
+				if !errors.Is(read.err, io.EOF) {
+					writeTextf(stderr, "\r\nssh-handoff: %v\r\n", read.err)
+				}
+				terminal.Terminate()
 			}
 		case <-controller.keepaliveTick:
 			if err := controller.writeNoop(); err != nil {
@@ -50,11 +54,6 @@ func (terminal *interactiveTerminal) interact(
 		case <-terminal.resize:
 			terminal.syncSize(stdin)
 		case <-shutdown:
-			terminal.Terminate()
-		case err := <-inputErrors:
-			if !errors.Is(err, io.EOF) {
-				writeTextf(stderr, "\r\nssh-handoff: %v\r\n", err)
-			}
 			terminal.Terminate()
 		case result := <-terminal.done:
 			if result.err != nil {
@@ -116,19 +115,24 @@ func (controller *handoffController) writeNoop() error {
 	return err
 }
 
-func readTerminalInput(input *os.File, output chan<- []byte, failures chan<- error) {
-	buffer := make([]byte, 4*1024)
-	for {
-		count, err := input.Read(buffer)
-		if count > 0 {
-			data := bytes.Clone(buffer[:count])
-			output <- data
+type terminalRead struct {
+	data []byte
+	err  error
+}
+
+func readTerminalInput(input io.Reader) <-chan terminalRead {
+	reads := make(chan terminalRead, 1)
+	go func() {
+		buffer := make([]byte, 4*1024)
+		for {
+			n, err := input.Read(buffer)
+			reads <- terminalRead{data: bytes.Clone(buffer[:n]), err: err}
+			if err != nil {
+				return
+			}
 		}
-		if err != nil {
-			failures <- err
-			return
-		}
-	}
+	}()
+	return reads
 }
 
 // A closed PTY can report a read error instead of EOF. Report stdout
