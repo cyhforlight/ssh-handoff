@@ -32,7 +32,7 @@ func TestSSHDownstreamOverridesLoginConfig(t *testing.T) {
 		t.Run(string(test.mode), func(t *testing.T) {
 			config := filepath.Join(t.TempDir(), "ssh_config")
 			remoteCommand := "cd /workspace && exec sh -l"
-			configuration := "Host fixture\n  RequestTTY " + test.configured + "\n  RemoteCommand " + remoteCommand + "\n"
+			configuration := "Host fixture\n  EscapeChar !\n  RequestTTY " + test.configured + "\n  RemoteCommand " + remoteCommand + "\n"
 			if err := os.WriteFile(config, []byte(configuration), 0o600); err != nil {
 				t.Fatal(err)
 			}
@@ -51,10 +51,16 @@ func TestSSHDownstreamOverridesLoginConfig(t *testing.T) {
 			if strings.Contains(string(output), "\nremotecommand ") {
 				t.Fatalf("ssh -G retained the login RemoteCommand:\n%s", output)
 			}
+			if test.mode == modeShellPTY && !strings.Contains(string(output), "\nescapechar none\n") {
+				t.Fatalf("shell input is subject to SSH escapes:\n%s", output)
+			}
 			masterArgs := append([]string{"-G", "-F", config}, sshMasterArgs(session)...)
 			masterOutput, err := exec.Command(ssh, masterArgs...).CombinedOutput()
 			if err != nil {
 				t.Fatalf("master ssh -G: %v\n%s", err, masterOutput)
+			}
+			if !strings.Contains(string(masterOutput), "\nescapechar !\n") {
+				t.Fatalf("master ssh -G lost the login EscapeChar:\n%s", masterOutput)
 			}
 			if !strings.Contains(string(masterOutput), "\nremotecommand "+remoteCommand+"\n") {
 				t.Fatalf("master ssh -G lost the login RemoteCommand:\n%s", masterOutput)

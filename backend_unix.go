@@ -86,7 +86,8 @@ func sshDownstreamArgs(session *session) []string {
 		"-o", "RemoteCommand=none",
 	)
 	if session.Mode == modeShellPTY {
-		arguments = append(arguments, "-tt")
+		// A script line such as ~. must reach the remote shell verbatim.
+		arguments = append(arguments, "-tt", "-o", "EscapeChar=none")
 	} else {
 		arguments = append(arguments, "-T")
 	}
