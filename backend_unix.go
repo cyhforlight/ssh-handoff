@@ -23,6 +23,11 @@ func validatePlatformConnection(connectionSpec) error {
 	return nil
 }
 
+// Each OpenSSH master has its own control socket, even for identical targets.
+func checkPendingTarget(connectionSpec, []*session) error {
+	return nil
+}
+
 func sshTargetArgs(connection connectionSpec) []string {
 	if connection.Profile != "" {
 		return []string{"--", connection.Profile}

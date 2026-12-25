@@ -84,6 +84,9 @@ func (registry *sessionRegistry) create(spec sessionSpec) (*session, error) {
 			return true
 		})
 
+		if err := checkPendingTarget(spec.Connection, sessions); err != nil {
+			return err
+		}
 		id := newSessionID(sessions)
 		created = &session{
 			ID:          id,

@@ -91,7 +91,7 @@ Go 代码负责本地 session 生命周期、原始终端托管、定时保活�
 
 共享的 CLI、session registry、托管切换和输出语义不依赖具体平台，SSH 客户端与终端托管位于明确的平台 seam。每次 `run` 的命令校验、超时、输出绑定和终态归类属于共享执行流程；平台 adapter 只检查已有 transport 并准备一次 OpenSSH 或 Plink 客户端进程。Windows adapter 不是用 Plink 模拟 OpenSSH ControlMaster：它使用两个临时 PuTTY profile，把原始连接限制为 sharing upstream、把每次 `run` 限制为 sharing downstream，并在下游禁用独立认证。这样可以保持 session 的所有权和关闭语义，避免共享连接消失后悄悄建立第二条已认证 transport。
 
-Windows 上 Plink sharing identity 由用户、逻辑 host 与端口决定，因此同一系统用户不能同时由 ssh-handoff 持有两个完全相同的 Plink target；工具会在 `open` 时明确拒绝这种冲突。Windows session 使用用户 cache 下的 runtime 目录，临时 PuTTY profile 会在 session 清理时删除。
+Windows 上 Plink sharing identity 由用户、逻辑 host 与端口决定，因此同一系统用户不能同时由 ssh-handoff 持有两个完全相同的 Plink target；工具会在 `open` 时明确拒绝这种冲突。共享管道发布前，工具在登记会话时检查同一目标是否已有启动中的连接。管道发布后由 Plink 判断冲突。Windows session 使用用户 cache 下的 runtime 目录，临时 PuTTY profile 会在 session 清理时删除。
 
 会话记录和平台资源由对应的 `open` 进程持有，正常退出时自行删除。按 ID 查询只读取目标记录，`list` 只列出 owner 仍存活的会话；这两种查询均不清理资源。异常退出留下的记录与资源在下一次 `open` 创建会话时，利用已有的注册表锁回收。
 

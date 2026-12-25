@@ -33,6 +33,22 @@ func validatePlatformConnection(connection connectionSpec) error {
 	return nil
 }
 
+// Two concurrent opens could both pass -shareexists before either pipe
+// exists. Reserve the target under the registry lock only during startup.
+// Once Plink has published the pipe, -shareexists is authoritative.
+func checkPendingTarget(connection connectionSpec, live []*session) error {
+	for _, active := range live {
+		if active.Platform.PlinkPID != 0 {
+			continue
+		}
+		other := active.Connection
+		if connection.Host == other.Host && connection.User == other.User && connection.Port == other.Port {
+			return fmt.Errorf("session %s is already opening the Plink target %s", active.ID, connection.targetLabel())
+		}
+	}
+	return nil
+}
+
 func resolvePlinkPath() (string, error) {
 	if configured := os.Getenv("SSH_HANDOFF_PLINK"); configured != "" {
 		return validatePlinkPath(configured)
