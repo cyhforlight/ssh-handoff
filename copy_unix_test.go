@@ -27,7 +27,7 @@ func TestCopyCommand(t *testing.T) {
 
 	data := []byte{'b', 'i', 'n', 0, '\n', 0xff}
 	localSource := filepath.Join(dir, "local source.bin")
-	remoteTarget := filepath.Join(dir, "ssh-handoff-copy-test's remote.bin")
+	remoteTarget := filepath.Join(dir, "test's remote.bin")
 	localTarget := filepath.Join(dir, "local target.bin")
 	if err := os.WriteFile(localSource, data, 0o600); err != nil {
 		t.Fatal(err)
@@ -89,7 +89,7 @@ func TestRunTransferReportsLocalIOFailures(t *testing.T) {
 			}
 			// Like SSH, the child reports command success despite its file I/O
 			// failure. The original *os.File error must remain visible in Go.
-			err = runTransfer(context.Background(), session, "cat; exit 0 # ssh-handoff-copy-test", input, output, io.Discard)
+			err = runTransfer(context.Background(), session, "cat; exit 0", input, output, io.Discard)
 			var pathError *os.PathError
 			if !errors.As(err, &pathError) || pathError.Op != operation || pathError.Path != path {
 				t.Fatalf("runTransfer() = %v, want local %s error for %s", err, operation, path)

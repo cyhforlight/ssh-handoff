@@ -199,6 +199,7 @@ func installFakeSSH(t *testing.T) {
 	t.Helper()
 	bin := t.TempDir()
 	script := `#!/bin/sh
+for command do :; done
 case " $* " in
 *" -O check "*) exit 0 ;;
 *" -O exit "*" close-failure "*) printf 'control exit failed\n' >&2; exit 255 ;;
@@ -208,8 +209,8 @@ case " $* " in
 *" blocked-input "*) exec 3<&0; sleep 2 <&3 >/dev/null 2>&1 & exec sleep 5 ;;
 *" timeout "*) sleep 5 ;;
 *" output-timeout "*) printf x; sleep 5 ;;
-*" echo hello"*|*"ssh-handoff-copy-test"*) for command do :; done; exec sh -c "$command" ;;
 *"ssh-handoff-copy-failure"*) printf partial; printf 'copy failed\n' >&2; exit 9 ;;
+*" -T "*) exec sh -c "$command" ;;
 *) while IFS= read -r line; do eval "$line"; done ;;
 esac
 `

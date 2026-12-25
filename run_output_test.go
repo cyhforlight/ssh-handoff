@@ -45,8 +45,13 @@ func TestStreamingOutputKeepsUTF8PerStream(t *testing.T) {
 			}
 			wantEvent(outputEvent{streamStderr, "\uFFFD"})
 			var last map[string]any
-			if err := json.Unmarshal(buf.Bytes(), &last); err != nil || last["type"] != terminal || last["stdout"] != nil || last["stderr"] != nil {
+			if err := json.Unmarshal(buf.Bytes(), &last); err != nil || last["type"] != terminal {
 				t.Fatalf("unexpected terminal event %q: %v", buf.String(), err)
+			}
+			for _, field := range []string{"stdout", "stderr", "output"} {
+				if _, ok := last[field]; ok {
+					t.Errorf("terminal event repeated %s", field)
+				}
 			}
 		})
 	}
