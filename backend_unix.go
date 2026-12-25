@@ -42,18 +42,12 @@ func sshTargetArgs(connection connectionSpec) []string {
 	return append(arguments, "--", connection.Host)
 }
 
-func sshCommandContext(ctx context.Context, arguments ...string) *exec.Cmd {
-	cmd := exec.CommandContext(ctx, "ssh", arguments...)
-	cmd.WaitDelay = childIOWaitDelay
-	return cmd
-}
-
 func runExec(ctx context.Context, session *session, command string, streams execIO) error {
-	return streams.run(sshCommandContext(ctx, sshExecArgs(session, command)...))
+	return streams.run(ctx, "ssh", sshExecArgs(session, command)...)
 }
 
 func newShellCommand(ctx context.Context, session *session) *exec.Cmd {
-	return sshCommandContext(ctx, sshShellArgs(session)...)
+	return clientCommand(ctx, "ssh", sshShellArgs(session)...)
 }
 
 func sshSessionArgs(session *session) []string {
@@ -107,7 +101,7 @@ func sshControlArgs(session *session, operation string) []string {
 func runControlCommand(session *session, operation string) ([]byte, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	return sshCommandContext(ctx, sshControlArgs(session, operation)...).CombinedOutput()
+	return clientCommand(ctx, "ssh", sshControlArgs(session, operation)...).CombinedOutput()
 }
 
 func checkSession(session *session) error {

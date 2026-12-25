@@ -289,12 +289,6 @@ func plinkShareExistsArgs(session *session) []string {
 	return append(arguments, plinkTargetArgs(session.Connection, false)...)
 }
 
-func plinkCommandContext(ctx context.Context, path string, arguments ...string) *exec.Cmd {
-	cmd := exec.CommandContext(ctx, path, arguments...)
-	cmd.WaitDelay = childIOWaitDelay
-	return cmd
-}
-
 func runExec(ctx context.Context, session *session, command string, streams execIO) error {
 	path, err := writePlinkCommandFile(runtimeDirectory(), command)
 	if err != nil {
@@ -303,19 +297,19 @@ func runExec(ctx context.Context, session *session, command string, streams exec
 	defer func() { _ = os.Remove(path) }()
 
 	args := plinkDownstreamArgs(session, "-T", "-m", path)
-	return streams.run(plinkCommandContext(ctx, session.Platform.PlinkPath, args...))
+	return streams.run(ctx, session.Platform.PlinkPath, args...)
 }
 
 func newShellCommand(ctx context.Context, session *session) *exec.Cmd {
 	args := plinkDownstreamArgs(session, "-t")
-	return plinkCommandContext(ctx, session.Platform.PlinkPath, args...)
+	return clientCommand(ctx, session.Platform.PlinkPath, args...)
 }
 
 func plinkShareExists(
 	ctx context.Context,
 	session *session,
 ) (bool, string, error) {
-	cmd := plinkCommandContext(
+	cmd := clientCommand(
 		ctx,
 		session.Platform.PlinkPath,
 		plinkShareExistsArgs(session)...,

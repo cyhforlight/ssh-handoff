@@ -10,8 +10,6 @@ import (
 	"time"
 )
 
-const childIOWaitDelay = 100 * time.Millisecond
-
 const timeoutWarning = "Command timed out locally. Do not retry yet. Actively inspect the remote host for the process or process tree started by this command. If confidently identified, terminate it and verify that it has exited so the SSH session slot can be released. If no new channel can be opened, ask the user to clean it up from the original shell or reconnect. Do not terminate unrelated or ambiguous processes."
 
 // A run uses a single pair of exec writers or one shared Shell writer.
@@ -44,10 +42,7 @@ func executeSession(
 
 	var err error
 	if session.Mode == modeShellPTY {
-		cmd := newShellCommand(ctx, session)
-		cmd.Stdout = writerOnly{output.shellWriter()}
-		cmd.Stderr = cmd.Stdout
-		err = runShellPTY(cmd, remoteCommand)
+		err = runShellPTY(ctx, session, remoteCommand, output.shellWriter())
 	} else {
 		stdout, stderr := output.execWriters()
 		err = runExec(ctx, session, remoteCommand, execIO{stdout: stdout, stderr: stderr})
@@ -56,7 +51,7 @@ func executeSession(
 	if outputErr := output.failure(); outputErr != nil {
 		return runStatus{}, outputErr
 	}
-	if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+	if errors.Is(err, context.DeadlineExceeded) {
 		status.TimedOut = true
 		status.Warning = timeoutWarning
 		return status, nil
@@ -76,6 +71,13 @@ func processExitCode(err error) (int, error) {
 	return 0, err
 }
 
+func clientCommand(ctx context.Context, path string, args ...string) *exec.Cmd {
+	cmd := exec.CommandContext(ctx, path, args...)
+	// Descendants may still hold pipes after the SSH client exits.
+	cmd.WaitDelay = 100 * time.Millisecond
+	return cmd
+}
+
 type execIO struct {
 	stdin          io.Reader
 	stdout, stderr io.Writer
@@ -84,7 +86,8 @@ type execIO struct {
 type readerOnly struct{ io.Reader }
 type writerOnly struct{ io.Writer }
 
-func (streams execIO) run(cmd *exec.Cmd) error {
+func (streams execIO) run(ctx context.Context, path string, args ...string) error {
+	cmd := clientCommand(ctx, path, args...)
 	// Keep I/O errors visible in Go even for *os.File, which os/exec
 	// would otherwise pass directly to the SSH client.
 	if streams.stdin != nil {
@@ -96,16 +99,22 @@ func (streams execIO) run(cmd *exec.Cmd) error {
 	if streams.stderr != nil {
 		cmd.Stderr = writerOnly{streams.stderr}
 	}
-	return cmd.Run()
+	err := cmd.Run()
+	// Decide timeout at process completion, before platform cleanup.
+	return cmp.Or(ctx.Err(), err)
 }
 
-func runShellPTY(cmd *exec.Cmd, command string) error {
+func runShellPTY(ctx context.Context, session *session, command string, output io.Writer) error {
+	cmd := newShellCommand(ctx, session)
+	cmd.Stdout = writerOnly{output}
+	cmd.Stderr = cmd.Stdout
+
 	input, err := cmd.StdinPipe()
 	if err != nil {
 		return err
 	}
 	if err := cmd.Start(); err != nil {
-		return err
+		return cmp.Or(ctx.Err(), err)
 	}
 
 	// Keep stdin open until the shell exits. Wait must run concurrently so
@@ -116,5 +125,6 @@ func runShellPTY(cmd *exec.Cmd, command string) error {
 	if inputErr != nil {
 		_ = input.Close()
 	}
-	return cmp.Or(<-done, inputErr)
+	waitErr := <-done
+	return cmp.Or(ctx.Err(), waitErr, inputErr)
 }

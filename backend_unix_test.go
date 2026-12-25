@@ -236,7 +236,7 @@ esac
 	t.Setenv("PATH", bin+":"+os.Getenv("PATH"))
 }
 
-func TestSSHCommandContextBoundsInheritedOutput(t *testing.T) {
+func TestClientCommandBoundsInheritedOutput(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
@@ -255,7 +255,7 @@ func TestSSHCommandContextBoundsInheritedOutput(t *testing.T) {
 		_ = readyRead.Close()
 	}()
 
-	cmd := sshCommandContext(ctx)
+	cmd := clientCommand(ctx, "ssh")
 	cmd.Stdout = io.Discard
 	cmd.Stderr = io.Discard
 	cmd.ExtraFiles = []*os.File{readyWrite}
