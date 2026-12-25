@@ -12,7 +12,9 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-const maximumControlPath = 96
+// OpenSSH binds a temporary socket with a dot and 16 random characters
+// appended. Both names must fit sun_path, including the terminating NUL.
+const maximumControlPath = len(unix.RawSockaddrUnix{}.Path) - 17 - 1
 
 type platformSessionState struct {
 	ControlPath string `json:"control_path"`
@@ -23,14 +25,15 @@ func newPlatformSessionState(dir, id string) platformSessionState {
 }
 
 func removePlatformSessionFiles(dir, id string) {
-	_ = os.Remove(filepath.Join(dir, id+".sock"))
+	_ = os.Remove(newPlatformSessionState(dir, id).ControlPath)
 }
 
 func runtimeDirectory() string {
 	base := cmp.Or(os.Getenv("XDG_RUNTIME_DIR"), os.TempDir())
-	dir := filepath.Join(base, fmt.Sprintf("ssh-handoff-%d", os.Getuid()))
-	if len(filepath.Join(dir, "ABCD.sock")) > maximumControlPath {
-		dir = filepath.Join("/tmp", fmt.Sprintf("ssh-handoff-%d", os.Getuid()))
+	name := fmt.Sprintf("ssh-handoff-%d", os.Getuid())
+	dir := filepath.Join(base, name)
+	if len(newPlatformSessionState(dir, "ABCD").ControlPath) > maximumControlPath {
+		return filepath.Join("/tmp", name)
 	}
 	return dir
 }

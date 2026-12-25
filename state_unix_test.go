@@ -5,7 +5,10 @@ package main
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
+
+	"golang.org/x/sys/unix"
 )
 
 func TestSessionRegistryResolveIgnoresOtherRecords(t *testing.T) {
@@ -42,5 +45,21 @@ func TestSessionRegistryListIgnoresMissingRecords(t *testing.T) {
 	listed, err := registry.list()
 	if err != nil || len(listed) != 0 {
 		t.Fatalf("list with missing record = %#v, %v", listed, err)
+	}
+}
+
+func TestRuntimeDirectoryFitsMasterSocket(t *testing.T) {
+	// The master binds a temporary name before publishing ABCD.sock.
+	t.Setenv("XDG_RUNTIME_DIR", "/x")
+	dirName := filepath.Base(runtimeDirectory())
+	suffix := "/" + dirName + "/ABCD.sock.0123456789abcdef\x00"
+	base := "/" + strings.Repeat("x", len(unix.RawSockaddrUnix{}.Path)-len(suffix)-1)
+	t.Setenv("XDG_RUNTIME_DIR", base)
+	if got := runtimeDirectory(); got != filepath.Join(base, dirName) {
+		t.Errorf("exact fit unexpectedly fell back to %q", got)
+	}
+	t.Setenv("XDG_RUNTIME_DIR", base+"x")
+	if got := runtimeDirectory(); got != filepath.Join("/tmp", dirName) {
+		t.Errorf("oversize socket did not fall back to /tmp: %q", got)
 	}
 }
