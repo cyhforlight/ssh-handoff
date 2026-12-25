@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"errors"
 	"io"
 	"os"
 	"time"
@@ -11,6 +12,59 @@ const (
 	keepaliveInterval = 10 * time.Minute
 	handoffByte       = byte(0x1d) // Ctrl-]
 )
+
+type terminalResult struct {
+	exitCode int
+	err      error
+}
+
+func (terminal *interactiveTerminal) interact(
+	sessionID string,
+	stdin *os.File,
+	stderr io.Writer,
+	shutdown <-chan os.Signal,
+) int {
+	input := make(chan []byte, 1)
+	inputErrors := make(chan error, 1)
+	go readTerminalInput(stdin, input, inputErrors)
+
+	controller := handoffController{remote: terminal.Input}
+	for {
+		select {
+		case data := <-input:
+			changed, err := controller.handleInput(data)
+			if err != nil {
+				terminal.abort()
+				writeTextf(stderr, "\r\nssh-handoff: write session: %v\r\n", err)
+				return 2
+			}
+			if changed {
+				writeText(stderr, controller.handoffMessage(sessionID))
+			}
+		case <-controller.keepaliveTick:
+			if err := controller.writeNoop(); err != nil {
+				terminal.abort()
+				writeTextf(stderr, "\r\nssh-handoff: keepalive: %v\r\n", err)
+				return 2
+			}
+		case <-terminal.resize:
+			terminal.syncSize(stdin)
+		case <-shutdown:
+			terminal.Terminate()
+		case err := <-inputErrors:
+			if !errors.Is(err, io.EOF) {
+				writeTextf(stderr, "\r\nssh-handoff: %v\r\n", err)
+			}
+			terminal.Terminate()
+		case result := <-terminal.done:
+			if result.err != nil {
+				writeTextf(stderr, "\r\nssh-handoff: %v\r\n", result.err)
+				return 2
+			}
+			return result.exitCode
+		}
+	}
+}
 
 type handoffController struct {
 	remote        io.Writer

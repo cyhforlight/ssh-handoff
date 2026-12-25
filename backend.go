@@ -57,16 +57,19 @@ func executeSession(
 		status.Warning = timeoutWarning
 		return status, nil
 	}
-	exitCode := 0
+	exitCode, err := processExitCode(err)
 	if err != nil {
-		exitError, ok := errors.AsType[*exec.ExitError](err)
-		if !ok {
-			return runStatus{}, err
-		}
-		exitCode = exitError.ExitCode()
+		return runStatus{}, err
 	}
 	status.ExitCode = &exitCode
 	return status, nil
+}
+
+func processExitCode(err error) (int, error) {
+	if exit, ok := errors.AsType[*exec.ExitError](err); ok {
+		return exit.ExitCode(), nil
+	}
+	return 0, err
 }
 
 type execIO struct {

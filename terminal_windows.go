@@ -5,7 +5,6 @@ package main
 import (
 	"cmp"
 	"context"
-	"errors"
 	"io"
 	"os"
 	"os/signal"
@@ -16,11 +15,6 @@ import (
 )
 
 const noopCommand = ":\r"
-
-type windowsProcessResult struct {
-	exitCode int
-	err      error
-}
 
 func serveOpenSession(
 	registry *sessionRegistry,
@@ -60,12 +54,10 @@ func serveOpenSession(
 		return 2
 	}
 
-	consoleOutput, consoleOutputErr := os.OpenFile("CONOUT$", os.O_RDWR, 0)
-	if consoleOutputErr == nil {
-		defer func() { _ = consoleOutput.Close() }()
-	}
 	width, height := 80, 24
-	if consoleOutputErr == nil {
+	consoleOutput, err := os.OpenFile("CONOUT$", os.O_RDWR, 0)
+	if err == nil {
+		defer func() { _ = consoleOutput.Close() }()
 		if currentWidth, currentHeight, sizeErr := term.GetSize(int(consoleOutput.Fd())); sizeErr == nil {
 			width, height = currentWidth, currentHeight
 		}
@@ -82,7 +74,7 @@ func serveOpenSession(
 	}
 	defer restoreCodePages()
 
-	terminal, err := startWindowsPTY(
+	pty, err := startWindowsPTY(
 		session.Platform.PlinkPath,
 		plinkMasterArgs(session),
 		width,
@@ -92,101 +84,78 @@ func serveOpenSession(
 		writeTextf(stderr, "ssh-handoff open: %v\n", err)
 		return 2
 	}
-	defer terminal.Close()
+	defer pty.Close()
+	terminal := interactiveTerminal{
+		windowsPTY:    pty,
+		consoleOutput: consoleOutput,
+		width:         width,
+		height:        height,
+		done:          make(chan terminalResult, 1),
+	}
 	session.Platform.PlinkPID = terminal.PID()
 	session.Platform.PlinkCreationTime = terminal.CreationTime()
 
 	outputDone := relayTerminalOutput(stdout, terminal.Output, terminal.Terminate)
-	processDone := make(chan windowsProcessResult, 1)
 	go func() {
 		exitCode, waitErr := terminal.Wait()
-		processDone <- windowsProcessResult{exitCode: exitCode, err: cmp.Or(<-outputDone, waitErr)}
+		if exitCode < 0 || exitCode > 255 {
+			exitCode = 1
+		}
+		terminal.done <- terminalResult{exitCode: exitCode, err: cmp.Or(<-outputDone, waitErr)}
 	}()
 
 	if err := waitForPlinkShare(session, 2*time.Second); err != nil {
-		terminal.Terminate()
-		<-processDone
+		terminal.abort()
 		writeTextf(stderr, "ssh-handoff open: Plink connection sharing is unavailable: %v\n", err)
 		return 2
 	}
 
 	if err := registry.write(session); err != nil {
-		terminal.Terminate()
-		<-processDone
+		terminal.abort()
 		writeTextf(stderr, "ssh-handoff open: %v\n", err)
 		return 2
 	}
 
 	previousState, err := term.MakeRaw(int(stdin.Fd()))
 	if err != nil {
-		terminal.Terminate()
-		<-processDone
+		terminal.abort()
 		writeTextf(stderr, "ssh-handoff open: %v\n", err)
 		return 2
 	}
 	defer term.Restore(int(stdin.Fd()), previousState) //nolint:errcheck // best effort during terminal teardown
 
-	input := make(chan []byte, 1)
-	inputErrors := make(chan error, 1)
-	go readTerminalInput(stdin, input, inputErrors)
-
 	shutdown := make(chan os.Signal, 1)
 	signal.Notify(shutdown, os.Interrupt)
 	defer signal.Stop(shutdown)
 
-	resize := time.NewTicker(250 * time.Millisecond)
-	defer resize.Stop()
-	lastWidth, lastHeight := width, height
-
-	controller := handoffController{remote: terminal.Input}
-
-	for {
-		select {
-		case data := <-input:
-			changed, inputErr := controller.handleInput(data)
-			if inputErr != nil {
-				terminal.Terminate()
-				<-processDone
-				writeTextf(stderr, "\r\nssh-handoff: write session: %v\r\n", inputErr)
-				return 2
-			}
-			if changed {
-				writeText(stderr, controller.handoffMessage(session.ID))
-			}
-		case <-controller.keepaliveTick:
-			if err := controller.writeNoop(); err != nil {
-				terminal.Terminate()
-				<-processDone
-				writeTextf(stderr, "\r\nssh-handoff: keepalive: %v\r\n", err)
-				return 2
-			}
-		case <-resize.C:
-			if consoleOutput != nil {
-				width, height, sizeErr := term.GetSize(int(consoleOutput.Fd()))
-				if sizeErr == nil && (width != lastWidth || height != lastHeight) {
-					if err := terminal.Resize(width, height); err == nil {
-						lastWidth, lastHeight = width, height
-					}
-				}
-			}
-		case <-shutdown:
-			terminal.Terminate()
-		case inputErr := <-inputErrors:
-			if inputErr != nil && !errors.Is(inputErr, io.EOF) {
-				writeTextf(stderr, "\r\nssh-handoff: %v\r\n", inputErr)
-			}
-			terminal.Terminate()
-		case result := <-processDone:
-			if result.err != nil {
-				writeTextf(stderr, "\r\nssh-handoff: %v\r\n", result.err)
-				return 2
-			}
-			if result.exitCode >= 0 && result.exitCode <= 255 {
-				return result.exitCode
-			}
-			return 1
-		}
+	if consoleOutput != nil {
+		terminal.resize = time.Tick(250 * time.Millisecond)
 	}
+	return terminal.interact(session.ID, stdin, stderr, shutdown)
+}
+
+type interactiveTerminal struct {
+	*windowsPTY
+	consoleOutput *os.File
+	width, height int
+	resize        <-chan time.Time
+	done          chan terminalResult
+}
+
+func (t *interactiveTerminal) syncSize(_ *os.File) {
+	width, height, err := term.GetSize(int(t.consoleOutput.Fd()))
+	if err != nil || (width == t.width && height == t.height) {
+		return
+	}
+	if err := t.Resize(width, height); err == nil {
+		t.width, t.height = width, height
+	}
+}
+
+// ConPTY handles must outlive both Wait and the output reader.
+func (t *interactiveTerminal) abort() {
+	t.Terminate()
+	<-t.done
 }
 
 // enableVirtualTerminalOutput turns on ANSI escape sequence processing for
