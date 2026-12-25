@@ -75,7 +75,7 @@ func serveOpenSession(_ *sessionRegistry, session *session, stdin *os.File, stdo
 				writeText(stderr, controller.handoffMessage(session.ID))
 			}
 		case <-controller.keepaliveTick:
-			if err := controller.keepalive(); err != nil {
+			if err := controller.writeNoop(); err != nil {
 				terminate()
 				writeTextf(stderr, "\r\nssh-handoff: keepalive: %v\r\n", err)
 				return 2

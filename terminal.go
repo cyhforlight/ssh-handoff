@@ -14,46 +14,36 @@ const (
 
 type handoffController struct {
 	remote        io.Writer
-	managed       bool
 	keepaliveTick <-chan time.Time
 }
 
-func (controller *handoffController) handleInput(input []byte) (bool, error) {
-	changed := false
-	segmentStart := 0
-	write := func(segment []byte) error {
-		if len(segment) == 0 {
-			return nil
-		}
-		_, err := controller.remote.Write(segment)
-		return err
-	}
+func (controller *handoffController) managed() bool {
+	return controller.keepaliveTick != nil
+}
 
-	for index, character := range input {
-		if character != handoffByte {
-			continue
-		}
-		if !controller.managed {
-			if err := write(input[segmentStart:index]); err != nil {
+func (controller *handoffController) handleInput(input []byte) (bool, error) {
+	managed, changed := controller.managed(), false
+	for {
+		segment, rest, toggle := bytes.Cut(input, []byte{handoffByte})
+		if !managed && len(segment) != 0 {
+			if _, err := controller.remote.Write(segment); err != nil {
 				return changed, err
 			}
 		}
-		if _, err := io.WriteString(controller.remote, noopCommand); err != nil {
+		if !toggle {
+			break
+		}
+		if err := controller.writeNoop(); err != nil {
 			return changed, err
 		}
-		controller.managed = !controller.managed
+		managed = !managed
 		changed = true
-		segmentStart = index + 1
+		input = rest
 	}
 
-	if !controller.managed {
-		if err := write(input[segmentStart:]); err != nil {
-			return changed, err
-		}
-	}
 	if changed {
 		controller.keepaliveTick = nil
-		if controller.managed {
+		if managed {
 			controller.keepaliveTick = time.Tick(keepaliveInterval)
 		}
 	}
@@ -61,16 +51,13 @@ func (controller *handoffController) handleInput(input []byte) (bool, error) {
 }
 
 func (controller *handoffController) handoffMessage(sessionID string) string {
-	if controller.managed {
+	if controller.managed() {
 		return "\r\n[ssh-handoff] " + sessionID + " 已托管；按 Ctrl-] 恢复交互。\r\n"
 	}
 	return "\r\n[ssh-handoff] " + sessionID + " 已恢复交互；按 Ctrl-] 再次托管。\r\n"
 }
 
-func (controller *handoffController) keepalive() error {
-	if !controller.managed {
-		return nil
-	}
+func (controller *handoffController) writeNoop() error {
 	_, err := io.WriteString(controller.remote, noopCommand)
 	return err
 }

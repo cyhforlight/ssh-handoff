@@ -17,3 +17,23 @@ func TestTerminalOutputFailureDrainsUntilShutdown(t *testing.T) {
 		t.Fatalf("relay error = %v, terminations = %d, unread bytes = %d", err, stops, terminal.Len())
 	}
 }
+
+func TestHandoffWithinAndAcrossReads(t *testing.T) {
+	var remote bytes.Buffer
+	controller := handoffController{remote: &remote}
+	for _, step := range []struct {
+		input, want      string
+		changed, managed bool
+	}{
+		{"a\x1dhidden\x1db", "a" + noopCommand + noopCommand + "b", true, false},
+		{"\x1d", noopCommand, true, true},
+		{"hidden", "", false, true},
+		{"hidden\x1dc", noopCommand + "c", true, false},
+	} {
+		remote.Reset()
+		changed, err := controller.handleInput([]byte(step.input))
+		if err != nil || changed != step.changed || controller.managed() != step.managed || remote.String() != step.want {
+			t.Errorf("input %q: remote = %q, changed = %t, managed = %t, err = %v", step.input, remote.String(), changed, controller.managed(), err)
+		}
+	}
+}
